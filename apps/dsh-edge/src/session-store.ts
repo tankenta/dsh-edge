@@ -62,13 +62,10 @@ import {
 import SessionTitleService from '@deepseek-ai/dsh-session-title'
 import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
 import * as FirstPromptTitle from '@deepseek-ai/dsh-session-title-first-prompt-llm'
-import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
 import * as RepeatToolReminder from '@deepseek-ai/dsh-repeat-tool-reminder'
 import * as LlmRetry from '@deepseek-ai/dsh-llm-retry'
 import * as SessionCheckpointPolicy from '@deepseek-ai/dsh-session-checkpoint-policy'
-import ToolResultPruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 import * as ImageOffload from '@deepseek-ai/dsh-compaction-image-offload'
-import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import * as SpillPolicy from '@deepseek-ai/dsh-spill-policy'
 import McpResourceRuntime from '@deepseek-ai/dsh-mcp-resources'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -104,6 +101,8 @@ import * as ToolAskUser from '@deepseek-ai/dsh-tool-ask-user'
 import RemoteAccess from '@deepseek-ai/dsh-api-remote-access'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import * as ToolWorkingDirectory from '@deepseek-ai/dsh-tool-working-directory'
+import { EdgeTokenMeter, EdgeToolResultPruner } from './edge-token-meter.ts'
+import { createEdgeCompaction, EDGE_COMPACTION_SETTINGS } from './edge-compaction.ts'
 import { buildHandoverSeed, EdgeConversations, firstOwn } from './edge-conversation.ts'
 import { SubagentRoles } from './edge-subagent-roles.ts'
 import * as EdgeMemory from './edge-memory.ts'
@@ -457,9 +456,9 @@ export class EdgeSessionStore {
       writeEveryEvents: 64,
       writeIntervalMs: 10_000,
     }).await()
-    await this.context.plugin(TokenMeter).await()
-    await this.context.plugin(BasicCompactionEngine).await()
-    await this.context.plugin(ToolResultPruner).await()
+    await this.context.plugin(EdgeTokenMeter).await()
+    await this.context.plugin(createEdgeCompaction(storage), EDGE_COMPACTION_SETTINGS as never).await()
+    await this.context.plugin(EdgeToolResultPruner).await()
     // As upstream: when a request's images exceed the route budget, mark the
     // oldest occurrences offloaded (an image/offload event) and retry, instead
     // of ending the turn with IMAGE_OFFLOAD_REQUIRED.

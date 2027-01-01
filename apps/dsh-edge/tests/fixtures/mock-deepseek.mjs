@@ -242,7 +242,7 @@ export async function startMockDeepSeek(port = 0, { estimateUsage = false } = {}
         return
       }
 
-      // Continuable subagents: a parent starts, lists, messages, forks, and
+      // Continuable subagents: a parent starts, lists, messages, and
       // interrupts children; a child writes a file; the parent writes one
       // whenever a child's settlement notice wakes it.
       const callTool = (id, name, args) => sendEvents(response, [
@@ -260,7 +260,7 @@ export async function startMockDeepSeek(port = 0, { estimateUsage = false } = {}
         ['message subagent ', 'call_bg_send', 'send_message', id => ({ agent_id: id, message: 'background child writes two' })],
         ['slow-message subagent ', 'call_bg_slow', 'send_message', id => ({ agent_id: id, message: 'background child waits slow' })],
         ['interrupt subagent ', 'call_bg_interrupt', 'interrupt_agent', id => ({ agent_id: id })],
-        ['fork a subagent', 'call_bg_fork', 'subagent_fork', () => ({ description: 'Fork fixture', prompt: 'background child writes three', run_in_background: false })],
+        ['analyze with a subagent', 'call_bg_analyze', 'subagent_analyze', () => ({ description: 'Analysis fixture', prompt: 'background child writes three' })],
         ['list subagent models', 'call_model_list', 'list_subagent_models', () => ({})],
         ['delegate on model ', 'call_model_delegate', 'subagent', model => ({ description: 'Model fixture', prompt: 'model child answers', run_in_background: false, provider: 'deepseek-official', model })],
       ]
@@ -290,10 +290,6 @@ export async function startMockDeepSeek(port = 0, { estimateUsage = false } = {}
         if (!hasToolResult) return callTool('call_shell_env', 'bash', { command: 'printf \'%s|%s|%s\' "$DSH_SHELL" "$DSH_SESSION_ID" "$DSH_HOME" > shell-env.txt && env > shell-env-all.txt', description: 'Print the Harness shell variables' })
         return answer('shell-env-done')
       }
-      if (/background child runs bash/u.test(prompt)) {
-        if (!hasToolResult) return callTool('call_bg_bash', 'bash', { command: 'printf bash > bg-child-bash.txt', description: 'Write a file from the shell' })
-        return answer('bash-done')
-      }
       const childNote = /background child writes (one|two|three|four)/u
       const wakeNote = /^Background subagent \S+ finished/u
       const latestChildOrWake = messages.findLast(m => m.role === 'user' && (childNote.test(messageText(m)) || wakeNote.test(messageText(m))))
@@ -307,8 +303,8 @@ export async function startMockDeepSeek(port = 0, { estimateUsage = false } = {}
         const [tag, file] = wakeNote.test(text) && !childNote.test(text)
           ? [`wake-${String(wakes)}`, `/workspace/bg-parent-wake-${String(wakes)}.txt`]
           : [[...text.matchAll(new RegExp(childNote, 'gu'))].at(-1)[1], undefined]
-        // The panel's message writes relative to the child's working directory.
-        if (!toolsAfter) return callTool(`call_bg_write_${tag}`, 'write', { file_path: file ?? (tag === 'four' ? 'bg-child-four.txt' : `/workspace/bg-child-${tag}.txt`), content: tag })
+        // A child writes relative to its own folder, the only place it may write.
+        if (!toolsAfter) return callTool(`call_bg_write_${tag}`, 'write', { file_path: file ?? `bg-child-${tag}.txt`, content: tag })
         return answer(`written-${tag}`)
       }
 
@@ -319,8 +315,13 @@ export async function startMockDeepSeek(port = 0, { estimateUsage = false } = {}
         return
       }
 
-      // Upstream compaction appends its instruction as the final user message; answer with a short checkpoint.
+      // The Edge compaction asks for JSON in the final user message; upstream's, which a subagent uses, for text.
       const finalMessage = messages.at(-1)
+      if (finalMessage?.role === 'user' && messageText(finalMessage).startsWith('[compaction]')) {
+        // The large-log fixture must stay one long session, so its compactions fail.
+        if (messages.some(m => messageText(m).includes('large log fixture'))) return answer('not the requested JSON')
+        return answer(JSON.stringify({ toc: 'compact fixture contents', facts: ['decided: compact fixture fact'] }))
+      }
       if (finalMessage?.role === 'user' && messageText(finalMessage).startsWith('You are now acting as a compaction engine')) {
         sendEvents(response, [
           { choices: [{ delta: { role: 'assistant', content: '## Goal\n- compact fixture' } }] },

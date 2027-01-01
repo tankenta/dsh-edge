@@ -32,6 +32,7 @@ it('drains healthy inputs on repeated alarms despite reminder preparation failur
   const finish = vi.fn()
   const run = vi.fn().mockResolvedValue(undefined)
   const runtime = Object.assign(Object.create(DshEdgeInstance.prototype) as object, {
+    sessions: { closeOtherAgents: async () => {}, rotateConversation: async () => undefined },
     mainDriving: false, model: 'deepseek-chat', env: {},
     activeTurns: new Map(), mainStreams: new Map(), liveQueues: new Map(),
     ctx: { storage: { sql: { exec: () => ({ toArray: () => [{ session_id: 'broken', due: 0 }] }) } } },
@@ -113,6 +114,7 @@ it('batches alarm work with both count and wall-time admission limits', async ()
   const finish = vi.fn()
   const run = vi.fn(async () => {})
   const runtime = Object.assign(Object.create(DshEdgeInstance.prototype) as object, {
+    sessions: { closeOtherAgents: async () => {}, rotateConversation: async () => undefined },
     mainDriving: false, model: 'deepseek-chat', env: {}, ctx: { storage: {} },
     activeTurns: new Map(), mainStreams: new Map(), liveQueues: new Map(),
     mainQueue: { current: () => undefined, claim: () => ({ input: { seq: ++sequence, sessionId: 'healthy', message: { content: [] } }, epoch: 1, deadline: Date.now() + 60_000 }), finish },

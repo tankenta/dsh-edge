@@ -1,6 +1,7 @@
 /** Upstream SessionPersistence implemented over Cloudflare Durable Object SQL. */
 
 import { initializeSchedules } from './schedule-store.ts'
+import { acknowledgeJobs, initializeJobs } from './edge-jobs.ts'
 import { initializeMainQueue, acknowledgeMainInputs } from './main-session-queue.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { decodeStorageRecord, packChunkRuns } from './chunk-rows.ts'
@@ -359,6 +360,7 @@ export class DurableObjectSessionPersistence extends SessionPersistence {
     super(ctx)
     this.storage = config.storage
     initializeMainQueue(this.storage)
+    initializeJobs(this.storage)
     initializeSchedules(this.storage)
     this.storeIdentity = this.initialize()
     this.postInitialize()
@@ -978,6 +980,7 @@ export class DurableObjectSessionPersistence extends SessionPersistence {
         this.storage.sql.exec('UPDATE dsh_sessions SET agent_preset = ? WHERE id = ?', selected.data.agentPreset, storage.meta.id)
       }
       acknowledgeMainInputs(this.storage, storage.meta.id, events)
+      acknowledgeJobs(this.storage, storage.meta.id, events)
     }
     return promiseFromSync(() => this.storage.transactionSync(write))
   }

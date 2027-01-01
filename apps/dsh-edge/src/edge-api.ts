@@ -254,7 +254,7 @@ export function createEdgeApi(runtime: EdgeApiRuntime) {
       async history(request: RpcRequest<SessionHistoryPayload>) {
         const { sessionId, beforeSeq, maxMessages } = request.payload
         try {
-          const page = await runtime.sessions.readHistoryPage(
+          const page = await runtime.sessions.readConversationPage(
             sessionId,
             beforeSeq,
             maxMessages ?? DEFAULT_HISTORY_MESSAGES,
@@ -281,7 +281,7 @@ export function createEdgeApi(runtime: EdgeApiRuntime) {
           return fail(request, { code: 'gateway/bad-request', message: 'sessionId is required', details: {} })
         }
         try {
-          const historyPage = await runtime.sessions.readHistoryPage(sessionId, beforeSeq, maxMessages ?? DEFAULT_HISTORY_MESSAGES)
+          const historyPage = await runtime.sessions.readConversationPage(sessionId, beforeSeq, maxMessages ?? DEFAULT_HISTORY_MESSAGES)
           const records = historyPage.events.map((event: SessionEvent) => ({ type: 'event' as const, event }))
           return ok(request, { records, hasMore: historyPage.hasMore })
         } catch (error) {
@@ -365,7 +365,8 @@ export function createEdgeApi(runtime: EdgeApiRuntime) {
       },
 
       async prompt(request: RpcRequest<SessionPromptPayload>) {
-        const { sessionId, mode, content, clientTimeZone, requestId } = request.payload
+        const { mode, content, clientTimeZone, requestId } = request.payload
+        const sessionId = await runtime.sessions.currentSession(request.payload.sessionId)
         // The user message carries the client-minted requestId when the Typert
         // client supplies one, so its optimistic copy reconciles with the
         // persisted message; the envelope rpcId stays the transport correlation.

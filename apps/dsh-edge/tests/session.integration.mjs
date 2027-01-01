@@ -508,7 +508,12 @@ try {
   assert.equal(mock.searchRequests[0].authorization, 'Bearer integration-test-key')
   assert.doesNotMatch(JSON.stringify(searchEvents), /integration-test-key/u)
 
-  const fetchEvents = await turn(sessionId, 'use web fetch')
+  // An agent that knows the conversation opens only a URL the user wrote or a search returned.
+  const refusedFetch = (await turn(sessionId, 'use web fetch')).find(event => event.type === 'tool/result')
+  assert.equal(refusedFetch?.data.message.isError, true)
+  assert.match(toolResultText(refusedFetch), /Only pages whose URL the user wrote/u)
+
+  const fetchEvents = await turn(sessionId, `use web fetch on ${mock.url}/fetch-page`)
   assert.equal(assistantText(fetchEvents), 'fetch-finished')
   assert.equal(fetchEvents.filter(event => event.type === 'step/start').length, 2)
   assert.equal(fetchEvents.find(event => event.type === 'tool/call')?.data.name, 'web_fetch')
@@ -536,7 +541,7 @@ try {
   )
   assert.equal(invalidReplayLimit.response.status, 400)
 
-  const turnRequests = () => mock.requests.filter(r => r.max_tokens !== 32)
+  const turnRequests = () => mock.requests.filter(r => r.max_tokens !== 32 && !JSON.stringify(r.messages.at(-1)).includes('[compaction]'))
   const turnRequestCount = turnRequests().length
   const slowResponse = await request(`/api/sessions/${sessionId}/turn`, {
     method: 'POST',
@@ -766,10 +771,10 @@ try {
   assert.equal(replayedResume[0].type, 'session/end-seed')
   assert.equal(replayedResume[1].seq, resumedEvents[0].seq)
 
-  // The reference turn adds two requests: the mock answers the referenced
+  // The refused and the allowed page fetch take two requests each. The reference turn adds two: the mock answers the referenced
   // snapshot with a tool call before it finishes.
   const turnRequestsSnapshot = turnRequests()
-  assert.equal(turnRequestsSnapshot.length, 15)
+  assert.equal(turnRequestsSnapshot.length, 17)
   assert.ok(turnRequestsSnapshot.every(request => request.max_tokens === 16_384))
   assert.ok(turnRequestsSnapshot.every(request => request.model === 'deepseek-v4-pro'))
   assert.ok(turnRequestsSnapshot.every(request => request.output_config?.effort === 'high'))
@@ -2113,10 +2118,11 @@ try {
   assert.equal((await (await legacyGuarded({ sessionId: 'session-missing' })).json()).result.error.code, 'session/not-found')
   // Removing a queued file prompt retires its receipts, as upstream's queue
   // removal does: its message is never recorded to retire them.
-  const holderSessionId = (await rpc('session.create', {})).body.result.value.sessionId
-  assert.equal((await rpc('session.prompt', { sessionId: holderSessionId, mode: 'queue', content: [{ type: 'text', text: 'slow file queue holder' }] })).body.result.ok, true)
+  // The upload comes first: a turn closes the other sessions' agents, and an upload needs its session's agent open.
   const queuedUpload = await uploadFile(fileSessionId, 'queued.txt', 'queued file\n')
   assert.equal(queuedUpload.body.ok, true, JSON.stringify(queuedUpload.body))
+  const holderSessionId = (await rpc('session.create', {})).body.result.value.sessionId
+  assert.equal((await rpc('session.prompt', { sessionId: holderSessionId, mode: 'queue', content: [{ type: 'text', text: 'slow file queue holder' }] })).body.result.ok, true)
   const queuedFilePrompt = await rpc('session.prompt', {
     sessionId: fileSessionId,
     mode: 'queue',
@@ -2356,7 +2362,8 @@ try {
   })
   assert.equal(retriedInvalidProtocolPrompt.body.result.ok, false)
   assert.equal(retriedInvalidProtocolPrompt.body.result.error.code, 'gateway/internal')
-  // Promoting the queued prompt to steering folds it into the active turn
+  // The refused and the allowed page fetch add a request and a continuation each. Promoting
+  // the queued prompt to steering folds it into the active turn
   // instead of starting the extra follow-up request exercised previously; the
   // ask_user_question and exit_plan_mode turns each add a tool-call request
   // and its continuation; in the isolated build the workflow turn adds a
@@ -2371,7 +2378,7 @@ try {
   // adds a tool-call request and its continuation, and the turn that holds
   // the main slot while a file prompt is queued adds one, and so does the turn
   // renamed while its title is generating.
-  assert.equal(turnRequests().length, (runtimeMode === 'isolated' ? 47 : 34) + LARGE_LOG_TURNS)
+  assert.equal(turnRequests().length, (runtimeMode === 'isolated' ? 49 : 36) + LARGE_LOG_TURNS)
   await worker.stop()
   worker = undefined
   const { physicalRows, writeBatches } = sessionEventStorageStats(batchedSessionId)
@@ -2738,6 +2745,34 @@ try {
   // Upstream saves the session before the command answers, so the summary is already stored.
   const storedSummary = await request(`/api/sessions/${commandSessionId}/events?after=${compacted.sourceEventSeq - 1}&limit=1`)
   assert.equal(parseEvents(await storedSummary.text())[0]?.seq, compacted.sourceEventSeq)
+  // The next turn ends in a switch to a short new session; outside, the conversation keeps its id, order, and history.
+  const sessionIds = async () => (await rpc('session.list', {})).body.result.value.items.map(item => item.sessionId)
+  const idsBeforeSwitch = await sessionIds()
+  await turn(commandSessionId, 'compact fixture three')
+  const historyOf = async () => {
+    const events = []
+    for (let beforeSeq; ;) {
+      const page = (await rpc('session.history', { sessionId: commandSessionId, ...beforeSeq === undefined ? {} : { beforeSeq } })).body.result.value
+      events.unshift(...page.events.map(entry => entry.event))
+      if (!page.hasMore || page.events.length === 0) return events
+      beforeSeq = events[0].seq
+    }
+  }
+  assert.equal((await rpc('session.prompt', { sessionId: commandSessionId, mode: 'queue', content: [{ type: 'text', text: 'compact fixture four' }] })).body.result.ok, true)
+  const switchDeadline = Date.now() + 20_000
+  let switched = await historyOf()
+  const said = events => events.filter(event => event.type === 'user/message' && event.data.source.kind === 'user').map(event => event.data.content[0].text.slice(0, 21).replace(':', '').trim())
+  while (!(said(switched).includes('compact fixture four') && switched.at(-1).type === 'turn/end')) {
+    if (Date.now() >= switchDeadline) throw new Error(`no turn after the switch: ${JSON.stringify(said(switched))}`)
+    await new Promise(resolve => { setTimeout(resolve, 100) })
+    switched = await historyOf()
+  }
+  assert.deepEqual(said(switched).slice(-4), ['compact fixture one', 'compact fixture two', 'compact fixture three', 'compact fixture four'])
+  assert.deepEqual(switched.map(event => event.seq), switched.map((_, index) => switched[0].seq + index))
+  assert.deepEqual(await sessionIds(), idsBeforeSwitch)
+  const afterSwitch = mock.requests.findLast(body => JSON.stringify(body.messages).includes('compact fixture four'))
+  assert.match(JSON.stringify(afterSwitch.messages), /compact fixture contents.*decided: compact fixture fact/u)
+  assert.doesNotMatch(JSON.stringify(afterSwitch.messages), /compact fixture one/u)
   // Upstream's goal round driver queues each round once the agent is idle. A
   // round must run inside an Edge turn (workspace scope, deadline, event
   // delivery), whether the model created the goal during a turn or a Typert
@@ -2975,7 +3010,7 @@ try {
   // Continuable subagents, as in upstream's standard composition: a background
   // child runs and writes after the parent's turn returns, its settlement
   // notice wakes the parent, which can then list, message (also after a
-  // restart, by cold resume), fork, and interrupt it.
+  // restart, by cold resume) and interrupt it.
   const sessionEvents = async id => parseEvents(await (await request(`/api/sessions/${id}/events?limit=256`)).text())
   const workspaceFile = async path => {
     const response = await request(`/api/workspace/file?path=${path}`)
@@ -2997,7 +3032,8 @@ try {
   assert.equal(started?.data.message.isError, false, toolResultText(started))
   const childId = /^started subagent (\S+)$/u.exec(toolResultText(started))?.[1]
   assert.ok(childId !== undefined, toolResultText(started))
-  assert.equal(await until('the child write', () => workspaceFile('/workspace/bg-child-one.txt')), 'one')
+  const childFile = (id, tag) => `/workspace/subagents/${id.replace(/[^A-Za-z0-9_-]/gu, '_')}/bg-child-${tag}.txt`
+  assert.equal(await until('the child write', () => workspaceFile(childFile(childId, 'one'))), 'one')
   assert.equal(await until('the parent wake-up write', () => workspaceFile('/workspace/bg-parent-wake-1.txt')), 'wake-1')
   const childEvents = await sessionEvents(childId)
   // The child sees upstream's delegation statement and the date as runtime
@@ -3015,8 +3051,7 @@ try {
   const listed = resultOf(await turn(bgParent, 'list my subagents'), 'call_bg_list')
   assert.equal(listed?.data.message.isError, false, toolResultText(listed))
   assert.match(toolResultText(listed), new RegExp(`${childId} \\[(inactive|running)\\] — Background fixture`, 'u'))
-  // After a restart the parent and the child resume cold: a fork seeds from the
-  // parent's durable completed turns, and a message resumes the child.
+  // After a restart the parent and the child resume cold, and a message resumes the child.
   await worker.stop()
   worker = await startWorker()
   // A session no agent has loaded yet lists its cached projections (#313).
@@ -3026,12 +3061,22 @@ try {
   // Rows that grow with the session are not persisted, so a cold list omits them.
   assert.equal(coldParent.projections.values.contextBreakdown, undefined)
   assert.equal(coldParent.projections.values.turnOutline, undefined)
-  const forkedChild = resultOf(await turn(bgParent, 'fork a subagent'), 'call_bg_fork')
-  assert.equal(forkedChild?.data.message.isError, false, toolResultText(forkedChild))
+  // An analysis subagent receives the latest exchanges; the research subagent above did not.
+  const analysis = resultOf(await turn(bgParent, 'analyze with a subagent'), 'call_bg_analyze')
+  assert.equal(analysis?.data.message.isError, false, toolResultText(analysis))
+  const analysisId = /^started subagent (\S+)$/u.exec(toolResultText(analysis))?.[1]
+  assert.equal(await until('the analysis child write', () => workspaceFile(childFile(analysisId, 'three'))), 'three')
+  const analysisRequest = mock.requests.find(body => JSON.stringify(body.messages?.[0] ?? '').includes('background child writes three'))
+  assert.match(wireText(analysisRequest), /<recent-exchanges>.*start a background subagent/u)
+  assert.doesNotMatch(wireText(childRequest), /start a background subagent/u)
+  const toolNames = body => body.tools.map(tool => tool.name ?? tool.function?.name)
+  assert.ok(toolNames(analysisRequest).includes('memory_search'), JSON.stringify(toolNames(analysisRequest)))
+  for (const tool of ['bash', 'memory_search', 'conversation_read', 'subagent']) assert.ok(!toolNames(childRequest).includes(tool), tool)
+  assert.equal(await until('the analysis wake-up write', () => workspaceFile('/workspace/bg-parent-wake-2.txt')), 'wake-2')
   // The same download with subagents adds each child's own log.
   const exportedTree = unzipSync(new Uint8Array(await (await request(`/api/session.export?sessionId=${bgParent}&includeDescendants=true`)).arrayBuffer()))
-  const childFolder = `subagents/${childId.replace(/[^A-Za-z0-9_-]/gu, '_')}/`
-  assert.ok(Object.keys(exportedTree).some(name => name.startsWith(childFolder)), JSON.stringify(Object.keys(exportedTree)))
+  const exportFolder = `subagents/${childId.replace(/[^A-Za-z0-9_-]/gu, '_')}/`
+  assert.ok(Object.keys(exportedTree).some(name => name.startsWith(exportFolder)), JSON.stringify(Object.keys(exportedTree)))
   assert.ok(Object.keys(exportedTree).filter(name => name.startsWith('subagents/')).length >= 2, JSON.stringify(Object.keys(exportedTree)))
   // Once the session is loaded it folds those rows from its log.
   const loadedParent = (await rpc('session.list', {})).body.result.value.items.find(item => item.sessionId === bgParent)
@@ -3041,15 +3086,10 @@ try {
   const loadedProjection = (await typertRpc('session', 'projections', { request: { sessionId: bgParent } })).body.result.value.values
   assert.ok(loadedProjection.contextBreakdown?.messageTokens > 0, JSON.stringify(loadedProjection.contextBreakdown))
   assert.ok(loadedProjection.turnOutline?.length >= 2, JSON.stringify(loadedProjection.turnOutline))
-  assert.equal(await workspaceFile('/workspace/bg-child-three.txt'), 'three')
-  const forkChild = (await rpc('session.list', {})).body.result.value.items
-    .find(item => item.sessionId !== childId && item.parentSessionId === bgParent)
-  const forkEvents = await sessionEvents(forkChild?.sessionId)
-  assert.ok(forkEvents.some(event => event.type === 'user/message' && event.data.content?.some?.(block => block.text === 'start a background subagent')), JSON.stringify(forkEvents.map(event => event.type)))
   const messaged = resultOf(await turn(bgParent, `message subagent ${childId}`), 'call_bg_send')
   assert.equal(messaged?.data.message.isError, false, toolResultText(messaged))
-  assert.equal(await until('the resumed child write', () => workspaceFile('/workspace/bg-child-two.txt')), 'two')
-  assert.equal(await until('the second wake-up write', () => workspaceFile('/workspace/bg-parent-wake-2.txt')), 'wake-2')
+  assert.equal(await until('the resumed child write', () => workspaceFile(childFile(childId, 'two'))), 'two')
+  assert.equal(await until('the next wake-up write', () => workspaceFile('/workspace/bg-parent-wake-3.txt')), 'wake-3')
   // The Web client's subagent panel prompts a child through the same runtime,
   // also when its parent is cold: the Edge resumes the parent, and the child's
   // turn runs in the resident workspace's scope.
@@ -3060,32 +3100,27 @@ try {
     mode: 'continuable', delivery: 'queue', content: [{ type: 'text', text: 'background child writes four' }],
   } })
   assert.equal(prompted.body.result?.ok, true, JSON.stringify(prompted.body))
-  assert.equal(await until('the panel-prompted child write', () => workspaceFile('/workspace/bgproj/bg-child-four.txt')), 'four')
-  const promptedBash = await typertRpc('subagents', 'prompt', { request: {
-    requestId: crypto.randomUUID(), parentSessionId: bgParent, childSessionId: childId,
-    mode: 'continuable', delivery: 'queue', content: [{ type: 'text', text: 'background child runs bash' }],
-  } })
-  assert.equal(promptedBash.body.result?.ok, true, JSON.stringify(promptedBash.body))
-  assert.equal(await until('the panel-prompted child shell write', () => workspaceFile('/workspace/bgproj/bg-child-bash.txt')), 'bash')
+  assert.equal(await until('the panel-prompted child write', () => workspaceFile(childFile(childId, 'four'))), 'four')
   // interrupt_agent stops a running child's turn and keeps the child.
   const slowed = resultOf(await turn(bgParent, `slow-message subagent ${childId}`), 'call_bg_slow')
   assert.equal(slowed?.data.message.isError, false, toolResultText(slowed))
-  await until('the child slow turn', async () => (await sessionEvents(childId)).filter(event => event.type === 'turn/start').length >= 5)
+  await until('the child slow turn', async () => (await sessionEvents(childId)).filter(event => event.type === 'turn/start').length >= 4)
   // As upstream, Stop on the parent leaves a running child working.
   await request(`/api/sessions/${bgParent}/cancel`, { method: 'POST' })
   await new Promise(resolve => { setTimeout(resolve, 500) })
-  assert.equal((await sessionEvents(childId)).filter(event => event.type === 'turn/end').length, 4)
+  assert.equal((await sessionEvents(childId)).filter(event => event.type === 'turn/end').length, 3)
   const interrupted = resultOf(await turn(bgParent, `interrupt subagent ${childId}`), 'call_bg_interrupt')
   assert.equal(interrupted?.data.message.isError, false, toolResultText(interrupted))
-  const interruptedEnd = await until('the interrupted child turn end', async () => (await sessionEvents(childId)).filter(event => event.type === 'turn/end')[4])
+  const interruptedEnd = await until('the interrupted child turn end', async () => (await sessionEvents(childId)).filter(event => event.type === 'turn/end')[3])
   assert.notEqual(interruptedEnd.data.reason.kind, 'completed', JSON.stringify(interruptedEnd.data.reason))
   mock.releaseSlowResponses()
-  for (const path of ['bg-child-one', 'bg-child-two', 'bg-child-three', 'bg-parent-wake-1', 'bg-parent-wake-2', 'bg-parent-wake-3', 'bg-parent-wake-4', 'bg-parent-wake-5']) {
+  for (const path of ['bg-parent-wake-1', 'bg-parent-wake-2', 'bg-parent-wake-3', 'bg-parent-wake-4', 'bg-parent-wake-5']) {
     await request(`/api/workspace/file?path=/workspace/${path}.txt`, { method: 'DELETE' })
   }
-  for (const path of ['bg-child-four.txt', 'bg-child-bash.txt', 'README.md']) {
-    await request(`/api/workspace/file?path=/workspace/bgproj/${path}`, { method: 'DELETE' })
+  for (const [id, tag] of [[childId, 'one'], [childId, 'two'], [childId, 'four'], [analysisId, 'three']]) {
+    await request(`/api/workspace/file?path=${childFile(id, tag)}`, { method: 'DELETE' })
   }
+  await request('/api/workspace/file?path=/workspace/bgproj/README.md', { method: 'DELETE' })
   // Subagent model selection, off by default as upstream: the Subagent card's
   // models section edits its namespace, a new session records the allowed
   // routes once, and the parent may then choose one of them for a child.

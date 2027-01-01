@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { SpillLocator, SpillStore } from '@deepseek-ai/dsh-spill'
 import type { SaveTextSpill, SpillRef } from '@deepseek-ai/dsh-spill'
+import { subagentFolder } from './edge-subagent-scope.ts'
 
 const SPILL_DIRECTORY = '/workspace/.spill'
 
@@ -44,13 +45,16 @@ export class EdgeVfsSpillStore extends SpillStore {
     // A random prefix keeps two saves of the same name apart, as upstream's does:
     // a later reference to the same session must not replace an earlier spill.
     const name = `${crypto.randomUUID()}-${safe}_${suffix}.txt`
-    const path = `${SPILL_DIRECTORY}/${name}`
-    await this.fs.mkdir(SPILL_DIRECTORY, { recursive: true })
+    // A subagent can read only its own folder, so its long results are kept there.
+    const subagent = this.ctx.get('sessions')?.get(input.owner.sessionId)?.header.origin === 'subagent'
+    const directory = subagent ? `${subagentFolder(input.owner.sessionId)}/.spill` : SPILL_DIRECTORY
+    const path = `${directory}/${name}`
+    await this.fs.mkdir(directory, { recursive: true })
     await this.fs.writeFile(path, input.content)
     return {
       locator: SpillLocator(path),
       bytes: new TextEncoder().encode(input.content).byteLength,
-      retrievalHint: `Use head/tail with byte limits to read in chunks: head -c 30000 ${path}, tail -c 30000 ${path}, or grep to search within it.`,
+      retrievalHint: subagent ? `Use read with offset and limit, or grep, on ${path}.` : `Use head/tail with byte limits to read in chunks: head -c 30000 ${path}, tail -c 30000 ${path}, or grep to search within it.`,
     }
   }
 

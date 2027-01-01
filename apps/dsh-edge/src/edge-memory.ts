@@ -1,0 +1,128 @@
+/** Three-layer memory (original messages, cards, always-read summary) as an ordinary DSH plugin over Durable Object SQLite. */
+import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { addConversationColumn, EdgeConversations } from './edge-conversation.ts'
+import { isSubagent, type SubagentRoles } from './edge-subagent-roles.ts'
+
+export const name = 'edge-memory'
+export const inject = ['systemPrompt', 'tools', 'agents']
+export interface EdgeMemoryConfig { storage: DurableObjectStorage; roles: SubagentRoles }
+
+const SUMMARY_MAX_CHARS = 1_500
+
+/** No subagent writes to memory; only an analysis subagent reads it. */
+function requireOwner(agent: Agent | undefined): Agent {
+  if (agent === undefined || isSubagent(agent)) throw new Error('Memory is not available to a subagent.')
+  return agent
+}
+
+type CardRow = { id: number; body: string; source_session: string; conversation: string; source_seq: number; recorded_at: number } & Record<string, SqlStorageValue>
+
+export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void {
+  const requireReader = (agent: Agent | undefined): void => {
+    if (agent === undefined || roles.isResearch(agent)) throw new Error('Memory is not available to this subagent.')
+  }
+  const sql = storage.sql
+  sql.exec(`CREATE TABLE IF NOT EXISTS memory_log (session_id TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL,
+    body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(session_id, seq)) WITHOUT ROWID`)
+  sql.exec(`CREATE TABLE IF NOT EXISTS memory_cards (id INTEGER PRIMARY KEY, body TEXT NOT NULL, aliases TEXT NOT NULL DEFAULT '',
+    pinned INTEGER NOT NULL DEFAULT 0, source_session TEXT NOT NULL, source_seq INTEGER NOT NULL,
+    recorded_at INTEGER NOT NULL, expires_at INTEGER)`)
+  // Memory is shared by every conversation; the column only records where a row came from.
+  addConversationColumn(storage, 'memory_log', 'session_id')
+  addConversationColumn(storage, 'memory_cards', 'source_session')
+  sql.exec('CREATE INDEX IF NOT EXISTS memory_log_recent ON memory_log(conversation, at, seq)')
+  const conversations = new EdgeConversations(storage)
+  // unicode61 cannot match Japanese substrings; trigram can from three characters up.
+  sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS memory_cards_fts USING fts5(body, aliases, tokenize='trigram')")
+
+  // Layer 1: the untouched originals.
+  ctx.on('session/event', (session, event) => {
+    if (event.type !== 'user/message' && event.type !== 'assistant/message') return
+    // A subagent's words come from pages and from the main agent, not from the user; its own log keeps them.
+    if (session.header.origin === 'subagent') return
+    const message = event.type === 'user/message' ? event.data : event.data.message
+    if (event.type === 'user/message' && event.data.source.kind !== 'user') return
+    const text = message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
+    if (text === '') return
+    sql.exec('INSERT OR IGNORE INTO memory_log(conversation, session_id, seq, role, body, at) VALUES (?,?,?,?,?,?)', conversations.linkOf(session.id).conversation, session.id, event.seq, event.type === 'user/message' ? 'user' : 'assistant', text, event.time)
+  })
+
+  // Layer 3: a snapshot is appended to a session only when this text changes.
+  ctx.systemPrompt.context({
+    name: 'memory:summary',
+    order: 90,
+    interpolate: false,
+    text: ({ agent }) => agent === undefined || roles.isResearch(agent) ? '' : summary(),
+  })
+  const summary = (): string => {
+    let text = ''
+    for (const row of sql.exec<{ body: string }>('SELECT body FROM memory_cards WHERE pinned = 1 AND (expires_at IS NULL OR expires_at > ?) ORDER BY id', Date.now())) {
+      if (text.length + row.body.length > SUMMARY_MAX_CHARS) break
+      text += `- ${row.body}\n`
+    }
+    return text === '' ? '' : `What you remember about the user:\n${text}`
+  }
+
+  // Layer 2: cards.
+  ctx.tools.register(defineTool({
+    name: 'memory_save',
+    description: 'Save one lasting fact about the user or their projects as a memory card.',
+    parameters: {
+      body: { type: 'string', required: true, description: 'The fact, in one sentence.' },
+      aliases: { type: 'string', description: 'Other names for the things mentioned, space separated.' },
+      pinned: { type: 'boolean', description: 'Always show this card at the start of a conversation.' },
+      expiresInDays: { type: 'number', description: 'Days until the fact stops being valid.' },
+    },
+    output: { schema: { type: 'object', additionalProperties: false, properties: { id: { type: 'number', required: true } } },
+      render: (_args, value) => [{ type: 'text', text: `saved card ${String(value.id)}` }] },
+    async execute(args, exec) {
+      const { session } = requireOwner(exec.agent)
+      const now = Date.now()
+      return storage.transactionSync(() => {
+        const { id } = sql.exec<{ id: number }>(`INSERT INTO memory_cards(body, aliases, pinned, conversation, source_session, source_seq, recorded_at, expires_at)
+          VALUES (?,?,?,?,?,?,?,?) RETURNING id`, args.body, args.aliases ?? '', args.pinned === true ? 1 : 0, conversations.linkOf(session.id).conversation, session.id, session.seq, now,
+          args.expiresInDays === undefined ? null : now + args.expiresInDays * 86_400_000).one()
+        sql.exec('INSERT INTO memory_cards_fts(rowid, body, aliases) VALUES (?,?,?)', id, args.body, args.aliases ?? '')
+        return { id }
+      })
+    },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'memory_search',
+    description: 'Search memory cards and past conversations.',
+    parameters: { query: { type: 'string', required: true, description: 'Words to look for.' } },
+    output: { schema: { type: 'object', additionalProperties: false, properties: { hits: { type: 'array', required: true, items: { type: 'string' } } } },
+      render: (_args, value) => [{ type: 'text', text: value.hits.length === 0 ? 'no memory found' : value.hits.join('\n') }] },
+    async execute(args, exec) {
+      requireReader(exec.agent)
+      const query = args.query.trim()
+      if (query === '') return { hits: [] }
+      const live = '(c.expires_at IS NULL OR c.expires_at > ?)'
+      // Trigram needs three characters; LIKE is capped at 50 bytes in DO, so shorter words use instr.
+      const cards = Array.from(query).length >= 3
+        ? sql.exec<CardRow>(`SELECT c.* FROM memory_cards_fts f JOIN memory_cards c ON c.id = f.rowid WHERE memory_cards_fts MATCH ? AND ${live} ORDER BY f.rank LIMIT 10`,
+          `"${query.replaceAll('"', '""')}"`, Date.now()).toArray()
+        : sql.exec<CardRow>(`SELECT c.* FROM memory_cards c WHERE instr(c.body || ' ' || c.aliases, ?) > 0 AND ${live} LIMIT 10`, query, Date.now()).toArray()
+      const raw = sql.exec<{ conversation: string; session_id: string; seq: number; body: string }>('SELECT conversation, session_id, seq, body FROM memory_log WHERE instr(body, ?) > 0 ORDER BY at DESC LIMIT 5', query).toArray()
+      return { hits: [
+        ...cards.map(card => `[card ${String(card.id)}] ${card.body} (source: ${card.source_session}#${String(card.source_seq)}, conversation ${card.conversation})`),
+        ...raw.map(row => `[original ${row.session_id}#${String(row.seq)}] (conversation ${row.conversation}) ${row.body.slice(0, 300)}`),
+      ] }
+    },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'conversation_read',
+    description: 'Read original conversation records around a place that memory_search returned, such as [original <session>#<seq>].',
+    parameters: { session: { type: 'string', required: true, description: 'Session id.' }, seq: { type: 'number', required: true, description: 'Record number.' } },
+    output: { schema: { type: 'object', additionalProperties: false, properties: { records: { type: 'array', required: true, items: { type: 'string' } } } },
+      render: (_args, value) => [{ type: 'text', text: value.records.length === 0 ? 'no such record' : value.records.join('\n') }] },
+    async execute(args, exec) {
+      requireReader(exec.agent)
+      return { records: sql.exec<{ seq: number; role: string; body: string }>(
+        'SELECT seq, role, body FROM memory_log WHERE session_id = ? AND seq BETWEEN ? AND ? ORDER BY seq LIMIT 20', args.session, args.seq - 20, args.seq + 20,
+      ).toArray().map(row => `#${String(row.seq)} ${row.role}: ${row.body.slice(0, 2_000)}`) }
+    },
+  }))
+}

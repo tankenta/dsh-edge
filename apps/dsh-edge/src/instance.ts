@@ -120,6 +120,7 @@ import {
   resolveEdgeAttachmentStorage,
 } from './edge-attachment-store.ts'
 
+import { JOB_MAX_ATTEMPTS } from './edge-jobs.ts'
 import { MainSessionQueue, SteeringAdmissions, MAIN_WAKE_MS, MAIN_RUN_TIMEOUT_MS, type MainInput } from './main-session-queue.ts'
 
 const EDGE_WORKSPACE_PATH = '/workspace'
@@ -327,6 +328,16 @@ function waitTimedOut(runtime: 'light' | 'container', message: string): EdgeShel
   }
 }
 
+/** The note a continued run starts from. */
+function autoResumeMessage(id: string, reason: 'crash' | 'deadline'): UserMessage {
+  const why = reason === 'crash' ? 'The host restarted' : 'The time slice ended'
+  return freezeMessage({ ...createUserMessage({
+    content: [{ type: 'text', text: `[auto-resume] ${why} before the task was finished. Continue it from the results already recorded above and do not redo them. `
+      + 'If a tool call has an unknown outcome and has side effects, check the current state before repeating it.' }],
+    source: { kind: 'auto-resume' },
+  }), id: MessageId(id) })
+}
+
 /** One isolated persistent workspace with its conversations and active agent turn. */
 export class DshEdgeInstance extends DshEdgeWorkspace {
   private readonly attachmentStorage = resolveEdgeAttachmentStorage(
@@ -378,6 +389,8 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
           [Symbol.dispose]: () => { workspace[Symbol.dispose]() },
         }
       },
+      onJobsChanged: () => { this.jobsChanged() },
+      isInUse: sessionId => this.activeTurns.has(sessionId) || this.controlled.has(sessionId),
       onLateSessionEvent: (sessionId, event) => {
         this.publishSessionEvent(sessionId, event)
       },
@@ -404,6 +417,8 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
   private readonly controlTarget = new AsyncLocalStorage<EdgeTurnId>()
   private readonly liveQueues = new Map<SessionId, QueuedInboxItem[]>()
   private readonly mainStreams = new Map<number, Set<{ publish(event: SessionEvent): void; resolve(): void; reject(error: unknown): void }>>()
+  /** Sessions an agent-scoped call outside any turn is using. */
+  private readonly controlled = new Set<SessionId>()
   private readonly activeTurns = new Map<SessionId, ActiveTurn>()
   /** Blank-session preset switches in flight; a claimed turn waits for its session's switch. */
   private readonly presetSwitches = new Map<SessionId, Promise<unknown>>()
@@ -549,6 +564,14 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
           await this.sessions.setApprovalMode(body.mode)
           return jsonResponse({ mode: body.mode })
         }
+      }
+      if (url.pathname === '/api/approvals') {
+        if (request.method === 'GET') return jsonResponse({ approvals: this.sessions.jobs!.approvals() })
+        const body = await request.json().catch(() => ({})) as { id?: unknown; approved?: unknown }
+        if (!Number.isSafeInteger(body.id) || typeof body.approved !== 'boolean') return jsonResponse({ error: 'id and approved are required' }, 400)
+        const accepted = this.sessions.jobs!.decide(body.id as number, body.approved)
+        this.jobsChanged()
+        return jsonResponse({ accepted })
       }
       if (url.pathname === '/api/tool-settings') {
         if (request.method === 'GET') return jsonResponse(await this.sessions.getToolSettings())
@@ -795,14 +818,52 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     const work = this.mainQueue.hasWork()
       ? Date.now() + (this.mainDriving || this.mainQueue.current() !== undefined ? MAIN_WAKE_MS : 1)
       : undefined
+    // A subagent has no alarm of its own; this one restarts it if the host stops.
+    const subagent = (this.sessions.jobs?.unfinished().length ?? 0) > 0 ? Date.now() + MAIN_WAKE_MS : undefined
     const schedule = nextSchedule(this.ctx.storage)
     const due = scheduleWakeTime(schedule?.due, this.mainDriving)
     const container = this.ctx.container?.running === true ? this.containerActivity.deadline() : undefined
-    const times = [expiry, work, due, container].filter((time): time is number => time !== undefined)
+    const times = [expiry, work, subagent, due, container].filter((time): time is number => time !== undefined)
     const next = times.length === 0 ? undefined : Math.min(...times)
     if (next === undefined) {
       if (scheduled !== null) await this.ctx.storage.deleteAlarm()
-    } else if (scheduled === null || next < scheduled || (work === undefined && next !== scheduled)) await this.ctx.storage.setAlarm(next)
+    } else if (scheduled === null || next < scheduled || (work === undefined && subagent === undefined && next !== scheduled)) await this.ctx.storage.setAlarm(next)
+  }
+
+  private jobsChanged(): void {
+    void this.scheduleMainWake().catch((error: unknown) => { console.error('dsh-edge job wake failed.', error) })
+    if (this.mainQueue.hasWork()) queueMicrotask(() => { this.kickMain() })
+  }
+
+  private jobsRecovered = false
+  /** Bring back subagents this process does not hold, and results that never reached the conversation. */
+  private async recoverJobs(): Promise<void> {
+    const jobs = this.sessions.jobs
+    if (jobs === undefined || this.jobsRecovered) return
+    let again = false
+    for (const row of jobs.unfinished()) {
+      const child = SessionId(row.child)
+      if (this.sessions.isOpen(child)) continue
+      if (row.state !== 'running') { jobs.deliver(row.child); continue }
+      const parent = this.sessions.conversations!.current(row.conversation)
+      if (row.attempts >= JOB_MAX_ATTEMPTS || parent !== row.parent) {
+        jobs.finished(row.child, '(interrupted by restarts and not completed)', false)
+        continue
+      }
+      jobs.attempt(row.child)
+      try {
+        const { agent } = await this.sessions.getOrResumeAgent(parent, this.model)
+        const { commandTimeoutPolicy } = resolveEdgeDeploymentConfig(this.env)
+        const workspace = await this.workspace()
+        const resume = () => this.sessions.resumeSubagent(agent, child, this.workspaceShell(workspace, commandTimeoutPolicy))
+        const fs = this.sessions.filesystem()
+        await (fs === undefined ? resume() : fs.runInScope(workspace.fs as never, agent.session.header.cwd ?? '/workspace', resume))
+      } catch (error) {
+        again = true
+        console.error('dsh-edge subagent resume failed; it is retried on the next wake.', error)
+      }
+    }
+    this.jobsRecovered = !again
   }
 
   private kickMain(): void {
@@ -823,10 +884,13 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
         if (input !== undefined) {
           const handle = await this.sessions.getOrResumeAgent(SessionId(input.sessionId), this.model)
           handle.agent.inbox.clear()
-          this.mainQueue.finish(stale.seq, stale.epoch, true)
-          this.publishAgentError(SessionId(input.sessionId), new Error('Execution interrupted. Send a new message to continue; pending inputs are paused.'))
+          if (!this.mainQueue.handOff(stale.seq, stale.epoch, 'crash', id => autoResumeMessage(id, 'crash'))) {
+            this.mainQueue.finish(stale.seq, stale.epoch, true)
+            this.publishAgentError(SessionId(input.sessionId), new Error('Execution interrupted. Send a new message to continue; pending inputs are paused.'))
+          }
         }
       }
+      await this.recoverJobs()
       do {
         const due = nextSchedule(this.ctx.storage)
         if (due !== undefined && due.due <= Date.now()) {
@@ -848,16 +912,20 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
         const sessionId = SessionId(input.sessionId)
         let failure: unknown
         let interrupted = false
+        let deadlineCut = false
         let turnClaimed = false
         let timer: ReturnType<typeof setTimeout> | undefined
         await this.scheduleMainWake()
         try {
           const { commandTimeoutPolicy } = resolveEdgeDeploymentConfig(this.env)
+          await this.sessions.closeOtherAgents(sessionId)
           const claimed = await this.claimTurn(sessionId)
           turnClaimed = true
           this.publishSessionQueue(sessionId)
           timer = setTimeout(() => {
             interrupted = true
+            // A user's own cancel must stay cancelled.
+            deadlineCut = !claimed.turn.cancelRequested
             claimed.turn.cancelRequested = true
             this.sessions.stopAgentWork(claimed.handle.agent)
           }, Math.max(1, claim.deadline - Date.now()))
@@ -872,7 +940,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
           clearTimeout(timer)
           // Settle only after upstream teardown has released the live owner.
           if (!this.activeTurns.has(sessionId)) {
-            this.mainQueue.finish(input.seq, epoch, interrupted)
+            if (!deadlineCut || !this.mainQueue.handOff(input.seq, epoch, 'deadline', id => autoResumeMessage(id, 'deadline'))) this.mainQueue.finish(input.seq, epoch, interrupted)
             this.liveQueues.delete(sessionId)
             this.publishSessionQueue(sessionId)
             if (failure !== undefined) {
@@ -888,6 +956,10 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
             }
             this.mainStreams.delete(input.seq)
           }
+        }
+        if (failure === undefined && !this.activeTurns.has(sessionId)) {
+          // The conversation stays on its long session if the switch fails.
+          await this.sessions.rotateConversation(sessionId).catch((error: unknown) => { console.error('dsh-edge conversation switch failed.', error) })
         }
         if (this.activeTurns.has(sessionId)) throw failure ?? new Error('Main session cleanup did not finish.')
         completed++
@@ -915,6 +987,8 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     // It is written before the receipt exists, so a failed write fails the
     // request and its retry writes it again.
     if (clientTimeZone !== undefined) await this.sessions.noteOwnerTimeZone(clientTimeZone)
+    // The conversation may have switched during the awaits above; a steer targets the running session itself.
+    if (announce) sessionId = this.sessions.conversations?.latest(sessionId) ?? sessionId
     const input = this.mainQueue.enqueue(sessionId, inputId, digest, message, !announce)
     await this.scheduleMainWake()
     if (announce) this.publishSessionQueue(sessionId)
@@ -1771,10 +1845,12 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     if (this.mainDriving || this.activeTurns.size > 0) throw new EdgeSessionStoreError('BUSY', 'The main slot is occupied; retry this command after the current turn.')
     this.mainDriving = true
     try {
+      this.controlled.add(sessionId)
       const model = resolveEdgeDeploymentConfig(this.env).model
       await this.sessions.getOrResumeAgent(sessionId, model)
       return await invoke()
     } finally {
+      this.controlled.delete(sessionId)
       this.mainDriving = false
       this.kickMain()
     }
@@ -1846,7 +1922,11 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return result.value
   }
 
-  private publishSessionEvent(sessionId: SessionId, event: SessionEvent): void {
+  private publishSessionEvent(sourceId: SessionId, sessionEvent: SessionEvent): void {
+    const link = this.sessions.conversations!.linkOf(sourceId)
+    const event = this.sessions.conversations!.visible(link, sessionEvent)
+    if (event === undefined) return
+    const sessionId = SessionId(link.conversation)
     this.broadcast('mux', { type: 'session/event', sessionId, event })
     const previous = this.sessionListMetadata.get(sessionId) ?? INITIAL_SESSION_LIST_METADATA
     const next = applySessionListMetadata(previous, event)

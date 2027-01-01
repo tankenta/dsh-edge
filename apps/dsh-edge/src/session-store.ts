@@ -62,13 +62,10 @@ import {
 import SessionTitleService from '@deepseek-ai/dsh-session-title'
 import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
 import * as FirstPromptTitle from '@deepseek-ai/dsh-session-title-first-prompt-llm'
-import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
 import * as RepeatToolReminder from '@deepseek-ai/dsh-repeat-tool-reminder'
 import * as LlmRetry from '@deepseek-ai/dsh-llm-retry'
 import * as SessionCheckpointPolicy from '@deepseek-ai/dsh-session-checkpoint-policy'
-import ToolResultPruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 import * as ImageOffload from '@deepseek-ai/dsh-compaction-image-offload'
-import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import * as SpillPolicy from '@deepseek-ai/dsh-spill-policy'
 import McpResourceRuntime from '@deepseek-ai/dsh-mcp-resources'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -104,6 +101,15 @@ import * as ToolAskUser from '@deepseek-ai/dsh-tool-ask-user'
 import RemoteAccess from '@deepseek-ai/dsh-api-remote-access'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import * as ToolWorkingDirectory from '@deepseek-ai/dsh-tool-working-directory'
+import { EdgeTokenMeter, EdgeToolResultPruner } from './edge-token-meter.ts'
+import { createEdgeCompaction, EDGE_COMPACTION_SETTINGS } from './edge-compaction.ts'
+import { buildHandoverSeed, EdgeConversations, firstOwn } from './edge-conversation.ts'
+import { EdgeJobs } from './edge-jobs.ts'
+import * as EdgeJobsPlugin from './edge-jobs.ts'
+import { SubagentRoles } from './edge-subagent-roles.ts'
+import * as EdgeSubagentScope from './edge-subagent-scope.ts'
+import * as EdgeMemory from './edge-memory.ts'
+import * as EdgeAnalysisSubagent from './edge-analysis-subagent.ts'
 import * as TimeContext from '@deepseek-ai/dsh-time-context'
 import * as ToolSchedule from '@deepseek-ai/dsh-tool-schedule'
 import type { PeerScope } from '@deepseek-ai/dsh-typert-protocol'
@@ -198,6 +204,9 @@ interface EdgeSessionStoreConfig {
   withWorkspaceFiles<T>(read: (files: EdgeWorkspaceFiles) => Promise<T>): Promise<T>
   /** Borrow the workspace VFS for as long as a verbatim file attachment streams. */
   openAttachmentFiles?: OpenAttachmentFiles
+  onJobsChanged?: () => void
+  /** Whether a turn or an agent-scoped call is using the session. */
+  isInUse?: (sessionId: SessionId) => boolean
   onLateSessionEvent?: (sessionId: SessionId, event: SessionEvent) => void
   onProjectionChanged?: (sessionId: SessionId, key: string, value: unknown, seq: number) => void
   /** Whether the session's turn has a stop (Stop or its deadline) requested. */
@@ -384,6 +393,7 @@ export class EdgeSessionStore {
     storage: DurableObjectStorage,
     config: EdgeSessionStoreConfig,
   ) {
+    this.isInUse = config.isInUse ?? (() => false)
     this.doStorage = storage
     this.modelSelections = new EdgeModelSelectionBridge(storage)
     this.publishesLateEvents = config.onLateSessionEvent !== undefined
@@ -451,9 +461,9 @@ export class EdgeSessionStore {
       writeEveryEvents: 64,
       writeIntervalMs: 10_000,
     }).await()
-    await this.context.plugin(TokenMeter).await()
-    await this.context.plugin(BasicCompactionEngine).await()
-    await this.context.plugin(ToolResultPruner).await()
+    await this.context.plugin(EdgeTokenMeter).await()
+    await this.context.plugin(createEdgeCompaction(storage), EDGE_COMPACTION_SETTINGS as never).await()
+    await this.context.plugin(EdgeToolResultPruner).await()
     // As upstream: when a request's images exceed the route budget, mark the
     // oldest occurrences offloaded (an image/offload event) and retry, instead
     // of ending the turn with IMAGE_OFFLOAD_REQUIRED.
@@ -884,11 +894,7 @@ export class EdgeSessionStore {
         '@deepseek-ai/dsh-subagent-spawn-in-process' as string
       )
       await this.context.plugin(SpawnInProcess, { providerName: 'spawn' }).await()
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
-      const ForkInProcess = await import(
-        '@deepseek-ai/dsh-subagent-fork-in-process' as string
-      )
-      await this.context.plugin(ForkInProcess, { providerName: 'fork' }).await()
+      // No `fork` provider: its child would start from the user's whole conversation.
     }
     {
       // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
@@ -911,14 +917,6 @@ export class EdgeSessionStore {
         provider: 'spawn',
         modelSelection: true,
         modelDiscovery: true,
-      }).await()
-      // A second instance over the fork backend: its child starts from the
-      // parent's completed turns instead of a standalone prompt, on the
-      // parent's model. Each selecting instance registers its own
-      // `list_subagent_models` on the agent, so only `subagent` selects.
-      await composition.plugin(ToolSubagent, {
-        provider: 'fork',
-        toolName: 'subagent_fork',
       }).await()
       // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
       const ToolSubagentControl = await import(
@@ -965,6 +963,16 @@ export class EdgeSessionStore {
     // model reads reminders against. Subagents are refused by the tools.
     await this.context.plugin(TimeContext).await()
     await this.context.plugin(ToolSchedule).await()
+    const roles = new SubagentRoles(storage)
+    await this.context.plugin(EdgeMemory, { storage, roles }).await()
+    await this.context.plugin(EdgeSubagentScope, { roles }).await()
+    await this.context.plugin(EdgeAnalysisSubagent, { storage, roles }).await()
+    this.conversations = new EdgeConversations(storage)
+    this.jobs = new EdgeJobs(storage, this.conversations)
+    await this.context.plugin(EdgeJobsPlugin, { storage, jobs: this.jobs, wake: () => { config.onJobsChanged?.() } }).await()
+    this.context.on('session/event', (session, event) => {
+      if (event.type === 'compaction/end' && event.data.error === undefined) this.compacted.add(session.id)
+    })
     this.context.on('agent/created', ({ agent }) => {
       if (this.context.agents.roots().includes(agent)) return
       const parentId = agent.session.header.parentSession
@@ -2064,7 +2072,9 @@ export class EdgeSessionStore {
     if (!(persistence instanceof DurableObjectSessionPersistence)) {
       throw new EdgeSessionStoreError('INVALID_DATA', 'Edge persistence backend is unavailable.')
     }
-    return collectApiSessions(sessions, persistence)
+    const all = collectApiSessions(sessions, persistence)
+    // A later session is part of its conversation, not a list entry.
+    return this.conversations === undefined ? all : all.filter(session => this.conversations!.linkOf(session.id).n === 0)
   }
 
   /** Read one upstream API summary without scanning the workspace registry. */
@@ -2192,6 +2202,82 @@ export class EdgeSessionStore {
       || persistence.readBlankSession(id) !== undefined) return
     throw new EdgeSessionStoreError('NOT_FOUND', 'Session not found.')
   }
+
+  /** Page through a conversation's sessions as one history, newest first. */
+  async readConversationPage(id: SessionId, beforeSeq: number | undefined, maxMessages: number): Promise<EdgeSessionHistoryPage> {
+    const conversations = this.conversations!
+    const chain = conversations.chain(id)
+    for (const link of chain.toReversed()) {
+      if (beforeSeq !== undefined && link.n > 0 && beforeSeq <= link.base) continue
+      const before = beforeSeq === undefined ? undefined : beforeSeq - link.base + firstOwn(link)
+      const page = await this.readHistoryPage(link.session as SessionId, before, maxMessages)
+      const events = page.events.flatMap(event => conversations.visible(link, event) ?? [])
+      // A new session that has said nothing yet shows the previous one's end.
+      if (events.length === 0 && link.n > 0) continue
+      return { summary: page.summary, events, hasMore: page.hasMore || link.n > 0 }
+    }
+    throw new EdgeSessionStoreError('NOT_FOUND', 'Session not found.')
+  }
+
+  /** After a compaction, continue in a short new session and close the long one. */
+  async rotateConversation(id: SessionId): Promise<SessionId | undefined> {
+    if (!this.compacted.has(id)) return undefined
+    // Subagents report to, and are steered from, this exact session.
+    if (this.hasOpenSubagents(id)) return undefined
+    this.compacted.delete(id)
+    const { agents, sessions } = await this.services()
+    const old = this.residentAgents.get(id)
+    if (old === undefined) return undefined
+    const { session } = old.agent
+    await sessions.flush(session)
+    const built = buildHandoverSeed(session.snapshotEvents(), session.surface.nodes)
+    if (built === undefined) return undefined
+    const next = SessionId(`session-${crypto.randomUUID()}`)
+    const handle = await agents.create({
+      sessionId: next,
+      seed: built.seed,
+      meta: { ...session.header.cwd === undefined ? {} : { cwd: session.header.cwd }, agentPreset: sessionAgentPreset(session.header) },
+      agentOptions: this.defaultModelSelection(),
+      setup: (agentCtx, agent) => this.composeAgent(agentCtx, agent),
+    })
+    await sessions.flush(handle.agent.session)
+    this.conversations!.advance(id, next, built.map, session.seq)
+    this.residentAgents.set(next, handle)
+    await this.disposeResidentAgent(id)
+    return next
+  }
+
+  /** A resident agent keeps its whole log, so only sessions in use, or with open subagents, stay open. */
+  async closeOtherAgents(id: SessionId): Promise<void> {
+    for (const other of this.residentAgents.keys()) {
+      if (other === id || this.isInUse(other) || this.hasOpenSubagents(other)) continue
+      await this.disposeResidentAgent(other)
+    }
+  }
+
+  private readonly isInUse: (sessionId: SessionId) => boolean
+  conversations: EdgeConversations | undefined
+  jobs: EdgeJobs | undefined
+
+  /** Whether a subagent started by this session is still open in this process. */
+  private hasOpenSubagents(id: SessionId): boolean {
+    return this.context.agents.list().some(agent => agent.session.header.parentSession === id)
+  }
+
+  isOpen(id: SessionId): boolean { return this.context.agents.get(id) !== undefined }
+
+  /** Continue a subagent that a restart cut off, under the parent it reports to. */
+  async resumeSubagent(parent: Agent, child: SessionId, shell: EdgeShell): Promise<void> {
+    if (this.shells.get(parent.id) === undefined) this.shells.bind(parent.id, shell, parent.session.header.cwd ?? '/workspace')
+    await this.context.subagents.sendMessage(parent, child, [{ type: 'text', text: '[auto-resume] The host restarted before you finished. '
+      + 'Continue from the results already recorded above, do not redo them, and end with your result.' }], { signal: AbortSignal.timeout(30_000) })
+  }
+  async currentSession(id: SessionId): Promise<SessionId> {
+    await this.waitForInitialization()
+    return this.conversations!.latest(id)
+  }
+  /** Sessions compacted since the last switch; the next idle moment moves them to a new session. */
+  private readonly compacted = new Set<SessionId>()
 
   /** Page live history in memory or cold history at the Durable Object SQL boundary. */
   async readHistoryPage(

@@ -8,6 +8,8 @@ export const MAIN_QUEUE_LIMIT = 128
 export const MAIN_QUEUE_BYTES = 2 * 1024 * 1024
 export const MAIN_RUN_TIMEOUT_MS = 10 * 60_000
 export const MAIN_WAKE_MS = 30_000
+export const AUTO_RESUME_MAX_CRASHES = 3
+export const AUTO_RESUME_MAX_SLICES = 12
 interface InputRow extends Record<string, SqlStorageValue> {
   seq: number
   session_id: string
@@ -150,6 +152,24 @@ export class MainSessionQueue {
         this.ready(row.session_id)
         if (interrupted && !explicitlyResumed) this.storage.sql.exec('UPDATE dsh_runtime_ready SET paused = 1 WHERE session_id = ?', row.session_id)
       }
+    })
+  }
+  /** Settle a cut-off run and queue its continuation in one transaction. False once the limits are reached. */
+  handOff(seq: number, epoch: string, reason: 'crash' | 'deadline', build: (id: string) => UserMessage): boolean {
+    return this.storage.transactionSync(() => {
+      const current = this.current()
+      if (current?.seq !== seq || current.epoch !== epoch) return false
+      const row = this.rows('SELECT * FROM dsh_runtime_inputs WHERE seq = ?', seq)[0]!
+      const old = /^auto-resume:(\d+):(\d+):/.exec(row.input_id)
+      // A finished time slice proves progress, so it clears the crash count.
+      const crashes = reason === 'crash' ? Number(old?.[1] ?? 0) + 1 : 0
+      const slices = Number(old?.[2] ?? 0) + (reason === 'deadline' ? 1 : 0)
+      if (crashes > AUTO_RESUME_MAX_CRASHES || slices > AUTO_RESUME_MAX_SLICES) return false
+      const id = `auto-resume:${crashes}:${slices}:${crypto.randomUUID()}`
+      insertMainInput(this.storage, row.session_id, id, id, build(id))
+      this.finish(seq, epoch, true)
+      this.storage.sql.exec('UPDATE dsh_runtime_ready SET paused = 0 WHERE session_id = ?', row.session_id)
+      return true
     })
   }
   /** Explicit new user submission resumes a paused session; old work is never replayed. */

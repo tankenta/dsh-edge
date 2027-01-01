@@ -327,6 +327,16 @@ function waitTimedOut(runtime: 'light' | 'container', message: string): EdgeShel
   }
 }
 
+/** The note a continued run starts from. */
+function autoResumeMessage(id: string, reason: 'crash' | 'deadline'): UserMessage {
+  const why = reason === 'crash' ? 'The host restarted' : 'The time slice ended'
+  return freezeMessage({ ...createUserMessage({
+    content: [{ type: 'text', text: `[auto-resume] ${why} before the task was finished. Continue it from the results already recorded above and do not redo them. `
+      + 'If a tool call has an unknown outcome and has side effects, check the current state before repeating it.' }],
+    source: { kind: 'auto-resume' },
+  }), id: MessageId(id) })
+}
+
 /** One isolated persistent workspace with its conversations and active agent turn. */
 export class DshEdgeInstance extends DshEdgeWorkspace {
   private readonly attachmentStorage = resolveEdgeAttachmentStorage(
@@ -823,8 +833,10 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
         if (input !== undefined) {
           const handle = await this.sessions.getOrResumeAgent(SessionId(input.sessionId), this.model)
           handle.agent.inbox.clear()
-          this.mainQueue.finish(stale.seq, stale.epoch, true)
-          this.publishAgentError(SessionId(input.sessionId), new Error('Execution interrupted. Send a new message to continue; pending inputs are paused.'))
+          if (!this.mainQueue.handOff(stale.seq, stale.epoch, 'crash', id => autoResumeMessage(id, 'crash'))) {
+            this.mainQueue.finish(stale.seq, stale.epoch, true)
+            this.publishAgentError(SessionId(input.sessionId), new Error('Execution interrupted. Send a new message to continue; pending inputs are paused.'))
+          }
         }
       }
       do {
@@ -848,6 +860,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
         const sessionId = SessionId(input.sessionId)
         let failure: unknown
         let interrupted = false
+        let deadlineCut = false
         let turnClaimed = false
         let timer: ReturnType<typeof setTimeout> | undefined
         await this.scheduleMainWake()
@@ -858,6 +871,8 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
           this.publishSessionQueue(sessionId)
           timer = setTimeout(() => {
             interrupted = true
+            // A user's own cancel must stay cancelled.
+            deadlineCut = !claimed.turn.cancelRequested
             claimed.turn.cancelRequested = true
             this.sessions.stopAgentWork(claimed.handle.agent)
           }, Math.max(1, claim.deadline - Date.now()))
@@ -872,7 +887,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
           clearTimeout(timer)
           // Settle only after upstream teardown has released the live owner.
           if (!this.activeTurns.has(sessionId)) {
-            this.mainQueue.finish(input.seq, epoch, interrupted)
+            if (!deadlineCut || !this.mainQueue.handOff(input.seq, epoch, 'deadline', id => autoResumeMessage(id, 'deadline'))) this.mainQueue.finish(input.seq, epoch, interrupted)
             this.liveQueues.delete(sessionId)
             this.publishSessionQueue(sessionId)
             if (failure !== undefined) {

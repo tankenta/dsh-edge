@@ -2,7 +2,7 @@
 import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from 'node:sqlite'
 import { createUserMessage, freezeMessage, MessageId } from '@deepseek-ai/dsh-llm'
 import { describe, expect, it } from 'vitest'
-import { acknowledgeMainInputs, MainQueueFullError, MAIN_QUEUE_BYTES, MAIN_QUEUE_LIMIT, MainSessionQueue, SteeringAdmissions } from '../src/main-session-queue.ts'
+import { acknowledgeMainInputs, AUTO_RESUME_MAX_CRASHES, AUTO_RESUME_MAX_SLICES, MainQueueFullError, MAIN_QUEUE_BYTES, MAIN_QUEUE_LIMIT, MainSessionQueue, SteeringAdmissions } from '../src/main-session-queue.ts'
 /** Minimal Node-backed implementation of the DO synchronous SQL surface. */
 export class TestDurableObjectStorage {
   private readonly db = new DatabaseSync(':memory:')
@@ -20,7 +20,7 @@ export class TestDurableObjectStorage {
         throw new Error('injected event insert failure')
       }
       const statement = this.db.prepare(query)
-      if (/^SELECT\b/i.test(query.trimStart())) {
+      if (/^SELECT\b|\bRETURNING\b/iu.test(query.trimStart())) {
         const rows = statement.all(...bindings) as T[]
         return cursor(rows, Object.keys(rows[0] ?? {}), 0)
       }
@@ -30,13 +30,15 @@ export class TestDurableObjectStorage {
   }
 
   transactionSync<T>(callback: () => T): T {
-    this.db.exec('BEGIN')
+    // Durable Object transactions nest.
+    this.db.exec('SAVEPOINT tx')
     try {
       const result = callback()
-      this.db.exec('COMMIT')
+      this.db.exec('RELEASE tx')
       return result
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.db.exec('ROLLBACK TO tx')
+      this.db.exec('RELEASE tx')
       throw error
     }
   }
@@ -61,6 +63,7 @@ interface TestCursor<T extends TestRow> extends Iterable<T> {
   readonly rowsRead: number
   readonly rowsWritten: number
   toArray(): T[]
+  one(): T
 }
 
 function cursor<T extends TestRow>(
@@ -73,6 +76,10 @@ function cursor<T extends TestRow>(
     rowsRead: rows.length,
     rowsWritten,
     toArray: () => [...rows],
+    one: () => {
+      if (rows.length !== 1) throw new Error(`expected one row, got ${String(rows.length)}`)
+      return rows[0]!
+    },
     [Symbol.iterator]: () => rows[Symbol.iterator](),
   }
 }
@@ -179,6 +186,26 @@ describe('main session queue', () => {
     restarted.enqueue('a', 'removed', 'd3', message('removed'))
     restarted.remove('a', 'removed')
     expect(restarted.hasReceipt('a', 'removed', 'd3')).toBe(true)
+    storage.close()
+  })
+
+  it('continues a cut-off run by itself, until crashes or time slices reach their limit', () => {
+    const storage = new TestDurableObjectStorage()
+    const queue = new MainSessionQueue(storage as never)
+    queue.enqueue('a', 'task', 'd', message('task'))
+    const cutOff = (reason: 'crash' | 'deadline') => {
+      const claim = queue.claim()!
+      const continued = queue.handOff(claim.input.seq, claim.epoch, reason, message)
+      if (!continued) queue.finish(claim.input.seq, claim.epoch, true)
+      return continued
+    }
+    for (let i = 0; i < AUTO_RESUME_MAX_CRASHES; i++) expect(cutOff('crash')).toBe(true)
+    // A completed time slice proves progress, so the crash count starts again.
+    expect(cutOff('deadline')).toBe(true)
+    for (let i = 0; i < AUTO_RESUME_MAX_CRASHES; i++) expect(cutOff('crash')).toBe(true)
+    for (let i = 1; i < AUTO_RESUME_MAX_SLICES; i++) expect(cutOff('deadline')).toBe(true)
+    expect(cutOff('deadline')).toBe(false)
+    expect(queue.claim()).toBeUndefined()
     storage.close()
   })
 

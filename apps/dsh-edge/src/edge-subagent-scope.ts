@@ -58,12 +58,18 @@ export function confineVfs(vfs: EdgeVfs, folder: string, readable = folder): Edg
 }
 
 export const name = 'edge-subagent-scope'
-export const inject = ['tools', 'agents', 'fs', 'workingDirectory']
+export const inject = ['tools', 'agents', 'fs', 'workingDirectory', 'subagents']
 
 export function apply(ctx: Context, { roles }: { roles: SubagentRoles }): void {
   const files = ctx.fs as EdgeFileSystem
   const confined = <T>(agent: Agent | undefined, run: () => Promise<T>): Promise<T> =>
     agent === undefined || !isSubagent(agent) ? run() : files.runConfined(subagentFolder(agent.id), (vfs, folder) => confineVfs(vfs, folder, roles.isAnalysis(agent) ? MAIN_FILES : folder), run)
+
+  // A message to an idle main agent starts its turn in the sender's async context. Confined to the subagent's folder, that
+  // turn would fail before its first step and lose the message, which is usually the subagent's result.
+  const { subagents } = ctx
+  const send = subagents.sendMessage.bind(subagents)
+  subagents.sendMessage = (...args) => files.runUnconfined(() => send(...args))
 
   ctx.on('agent/created', async ({ agent }) => {
     if (!isSubagent(agent)) return

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { EdgeVfs } from '../src/edge-filesystem.ts'
+import { EdgeFileSystem } from '../src/edge-filesystem.ts'
 import { confineVfs, subagentFolder } from '../src/edge-subagent-scope.ts'
 
 const FOLDER = subagentFolder('child')
@@ -13,6 +14,22 @@ function files(links: string[] = []) {
 }
 
 describe('subagent files', () => {
+  it('leaves the subagent folder for work started on behalf of the main agent', async () => {
+    const edge = Object.create(EdgeFileSystem.prototype) as EdgeFileSystem
+    const vfs = files() as unknown as EdgeVfs
+    const confine = (inner: EdgeVfs, folder: string): EdgeVfs => confineVfs(inner, folder)
+    await edge.runInScope(vfs, '/workspace', async () => {
+      await edge.runConfined(FOLDER, confine, async () => edge.runConfined(FOLDER, confine, async () => {
+        expect(edge.searchScope().cwd).toBe(FOLDER)
+        // The started work outlives the call that started it.
+        const turn = edge.runUnconfined(async () => { await Promise.resolve(); return edge.searchScope() })
+        expect(await turn).toMatchObject({ vfs, cwd: '/workspace' })
+        expect(edge.searchScope().cwd).toBe(FOLDER)
+      }))
+      expect(edge.runUnconfined(() => edge.searchScope().cwd)).toBe('/workspace')
+    })
+  })
+
   it('keeps a research subagent inside its folder', async () => {
     const vfs = files()
     const confined = confineVfs(vfs as unknown as EdgeVfs, FOLDER)

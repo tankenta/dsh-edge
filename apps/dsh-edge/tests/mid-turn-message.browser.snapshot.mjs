@@ -40,8 +40,11 @@ async function startWorkingModel() {
     if ((body.tools ?? []).length === 0) { reply('Fixture title'); return }
     const delegates = text.includes('please delegate')
     if (text.includes('fixture child task') && !delegates) {
+      // As upstream tells it to, the child sends its result to the idle parent, then closes without repeating it.
       await childReleased
-      reply('fixture child result')
+      const parent = /Your parent agent id is \\*"([^"\\]+)/u.exec(text)?.[1]
+      if (!text.includes('fixture child result')) reply('', { name: 'send_message', arguments: JSON.stringify({ agent_id: parent, message: 'fixture child result' }) })
+      else reply('child-closed')
       return
     }
     model.systems.push(messages.filter(message => message.role === 'system').map(message => message.content).join('\n'))
@@ -147,5 +150,7 @@ it('answers while a subagent works, and while the agent handles its result', asy
     await expect.poll(() => model.steps).toBeGreaterThan(answeredAt + 1)
     model.working = false
     await page.getByText('work-finished', { exact: true }).waitFor()
+    // The turn the child's message started runs with the main agent's files, not the child's.
+    expect(await page.getByText('directory does not exist').count()).toBe(0)
   })
 })

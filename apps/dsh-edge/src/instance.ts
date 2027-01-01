@@ -388,6 +388,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
           [Symbol.dispose]: () => { workspace[Symbol.dispose]() },
         }
       },
+      isInUse: sessionId => this.activeTurns.has(sessionId) || this.controlled.has(sessionId),
       onLateSessionEvent: (sessionId, event) => {
         this.publishSessionEvent(sessionId, event)
       },
@@ -414,6 +415,8 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
   private readonly controlTarget = new AsyncLocalStorage<EdgeTurnId>()
   private readonly liveQueues = new Map<SessionId, QueuedInboxItem[]>()
   private readonly mainStreams = new Map<number, Set<{ publish(event: SessionEvent): void; resolve(): void; reject(error: unknown): void }>>()
+  /** Sessions an agent-scoped call outside any turn is using. */
+  private readonly controlled = new Set<SessionId>()
   private readonly activeTurns = new Map<SessionId, ActiveTurn>()
   /** Blank-session preset switches in flight; a claimed turn waits for its session's switch. */
   private readonly presetSwitches = new Map<SessionId, Promise<unknown>>()
@@ -866,6 +869,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
         await this.scheduleMainWake()
         try {
           const { commandTimeoutPolicy } = resolveEdgeDeploymentConfig(this.env)
+          await this.sessions.closeOtherAgents(sessionId)
           const claimed = await this.claimTurn(sessionId)
           turnClaimed = true
           this.publishSessionQueue(sessionId)
@@ -904,6 +908,10 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
             this.mainStreams.delete(input.seq)
           }
         }
+        if (failure === undefined && !this.activeTurns.has(sessionId)) {
+          // The conversation stays on its long session if the switch fails.
+          await this.sessions.rotateConversation(sessionId).catch((error: unknown) => { console.error('dsh-edge conversation switch failed.', error) })
+        }
         if (this.activeTurns.has(sessionId)) throw failure ?? new Error('Main session cleanup did not finish.')
         completed++
         // Drain a bounded batch per alarm instead of one alarm per input. Each
@@ -930,6 +938,8 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     // It is written before the receipt exists, so a failed write fails the
     // request and its retry writes it again.
     if (clientTimeZone !== undefined) await this.sessions.noteOwnerTimeZone(clientTimeZone)
+    // The conversation may have switched during the awaits above; a steer targets the running session itself.
+    if (announce) sessionId = this.sessions.conversations?.latest(sessionId) ?? sessionId
     const input = this.mainQueue.enqueue(sessionId, inputId, digest, message, !announce)
     await this.scheduleMainWake()
     if (announce) this.publishSessionQueue(sessionId)
@@ -1786,10 +1796,12 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     if (this.mainDriving || this.activeTurns.size > 0) throw new EdgeSessionStoreError('BUSY', 'The main slot is occupied; retry this command after the current turn.')
     this.mainDriving = true
     try {
+      this.controlled.add(sessionId)
       const model = resolveEdgeDeploymentConfig(this.env).model
       await this.sessions.getOrResumeAgent(sessionId, model)
       return await invoke()
     } finally {
+      this.controlled.delete(sessionId)
       this.mainDriving = false
       this.kickMain()
     }
@@ -1861,7 +1873,11 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return result.value
   }
 
-  private publishSessionEvent(sessionId: SessionId, event: SessionEvent): void {
+  private publishSessionEvent(sourceId: SessionId, sessionEvent: SessionEvent): void {
+    const link = this.sessions.conversations!.linkOf(sourceId)
+    const event = this.sessions.conversations!.visible(link, sessionEvent)
+    if (event === undefined) return
+    const sessionId = SessionId(link.conversation)
     this.broadcast('mux', { type: 'session/event', sessionId, event })
     const previous = this.sessionListMetadata.get(sessionId) ?? INITIAL_SESSION_LIST_METADATA
     const next = applySessionListMetadata(previous, event)

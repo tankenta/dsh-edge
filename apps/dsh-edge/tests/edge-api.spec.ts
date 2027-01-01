@@ -118,6 +118,7 @@ function runtime(
         }],
         failures: [],
       })),
+      currentSession: vi.fn(async (id: SessionId) => id),
       projectionSnapshot: vi.fn(() => undefined),
       projectionCachedSnapshot: vi.fn((_summary: unknown) => undefined),
       agentPresetRows: vi.fn(async (): Promise<EdgeAgentPresetRow[]> => [STANDARD_ROW]),

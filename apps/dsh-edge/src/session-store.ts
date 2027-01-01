@@ -104,6 +104,7 @@ import * as ToolAskUser from '@deepseek-ai/dsh-tool-ask-user'
 import RemoteAccess from '@deepseek-ai/dsh-api-remote-access'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import * as ToolWorkingDirectory from '@deepseek-ai/dsh-tool-working-directory'
+import { buildHandoverSeed, EdgeConversations, firstOwn } from './edge-conversation.ts'
 import * as TimeContext from '@deepseek-ai/dsh-time-context'
 import * as ToolSchedule from '@deepseek-ai/dsh-tool-schedule'
 import type { PeerScope } from '@deepseek-ai/dsh-typert-protocol'
@@ -198,6 +199,8 @@ interface EdgeSessionStoreConfig {
   withWorkspaceFiles<T>(read: (files: EdgeWorkspaceFiles) => Promise<T>): Promise<T>
   /** Borrow the workspace VFS for as long as a verbatim file attachment streams. */
   openAttachmentFiles?: OpenAttachmentFiles
+  /** Whether a turn or an agent-scoped call is using the session. */
+  isInUse?: (sessionId: SessionId) => boolean
   onLateSessionEvent?: (sessionId: SessionId, event: SessionEvent) => void
   onProjectionChanged?: (sessionId: SessionId, key: string, value: unknown, seq: number) => void
   /** Whether the session's turn has a stop (Stop or its deadline) requested. */
@@ -384,6 +387,7 @@ export class EdgeSessionStore {
     storage: DurableObjectStorage,
     config: EdgeSessionStoreConfig,
   ) {
+    this.isInUse = config.isInUse ?? (() => false)
     this.doStorage = storage
     this.modelSelections = new EdgeModelSelectionBridge(storage)
     this.publishesLateEvents = config.onLateSessionEvent !== undefined
@@ -965,6 +969,10 @@ export class EdgeSessionStore {
     // model reads reminders against. Subagents are refused by the tools.
     await this.context.plugin(TimeContext).await()
     await this.context.plugin(ToolSchedule).await()
+    this.conversations = new EdgeConversations(storage)
+    this.context.on('session/event', (session, event) => {
+      if (event.type === 'compaction/end' && event.data.error === undefined) this.compacted.add(session.id)
+    })
     this.context.on('agent/created', ({ agent }) => {
       if (this.context.agents.roots().includes(agent)) return
       const parentId = agent.session.header.parentSession
@@ -2064,7 +2072,9 @@ export class EdgeSessionStore {
     if (!(persistence instanceof DurableObjectSessionPersistence)) {
       throw new EdgeSessionStoreError('INVALID_DATA', 'Edge persistence backend is unavailable.')
     }
-    return collectApiSessions(sessions, persistence)
+    const all = collectApiSessions(sessions, persistence)
+    // A later session is part of its conversation, not a list entry.
+    return this.conversations === undefined ? all : all.filter(session => this.conversations!.linkOf(session.id).n === 0)
   }
 
   /** Read one upstream API summary without scanning the workspace registry. */
@@ -2192,6 +2202,73 @@ export class EdgeSessionStore {
       || persistence.readBlankSession(id) !== undefined) return
     throw new EdgeSessionStoreError('NOT_FOUND', 'Session not found.')
   }
+
+  /** Page through a conversation's sessions as one history, newest first. */
+  async readConversationPage(id: SessionId, beforeSeq: number | undefined, maxMessages: number): Promise<EdgeSessionHistoryPage> {
+    const conversations = this.conversations!
+    const chain = conversations.chain(id)
+    for (const link of chain.toReversed()) {
+      if (beforeSeq !== undefined && link.n > 0 && beforeSeq <= link.base) continue
+      const before = beforeSeq === undefined ? undefined : beforeSeq - link.base + firstOwn(link)
+      const page = await this.readHistoryPage(link.session as SessionId, before, maxMessages)
+      const events = page.events.flatMap(event => conversations.visible(link, event) ?? [])
+      // A new session that has said nothing yet shows the previous one's end.
+      if (events.length === 0 && link.n > 0) continue
+      return { summary: page.summary, events, hasMore: page.hasMore || link.n > 0 }
+    }
+    throw new EdgeSessionStoreError('NOT_FOUND', 'Session not found.')
+  }
+
+  /** After a compaction, continue in a short new session and close the long one. */
+  async rotateConversation(id: SessionId): Promise<SessionId | undefined> {
+    if (!this.compacted.has(id)) return undefined
+    // Subagents report to, and are steered from, this exact session.
+    if (this.hasOpenSubagents(id)) return undefined
+    this.compacted.delete(id)
+    const { agents, sessions } = await this.services()
+    const old = this.residentAgents.get(id)
+    if (old === undefined) return undefined
+    const { session } = old.agent
+    await sessions.flush(session)
+    const built = buildHandoverSeed(session.snapshotEvents(), session.surface.nodes)
+    if (built === undefined) return undefined
+    const next = SessionId(`session-${crypto.randomUUID()}`)
+    const handle = await agents.create({
+      sessionId: next,
+      seed: built.seed,
+      meta: { ...session.header.cwd === undefined ? {} : { cwd: session.header.cwd }, agentPreset: sessionAgentPreset(session.header) },
+      agentOptions: this.defaultModelSelection(),
+      setup: (agentCtx, agent) => this.composeAgent(agentCtx, agent),
+    })
+    await sessions.flush(handle.agent.session)
+    this.conversations!.advance(id, next, built.map, session.seq)
+    this.residentAgents.set(next, handle)
+    await this.disposeResidentAgent(id)
+    return next
+  }
+
+  /** A resident agent keeps its whole log, so only sessions in use, or with open subagents, stay open. */
+  async closeOtherAgents(id: SessionId): Promise<void> {
+    for (const other of this.residentAgents.keys()) {
+      if (other === id || this.isInUse(other) || this.hasOpenSubagents(other)) continue
+      await this.disposeResidentAgent(other)
+    }
+  }
+
+  private readonly isInUse: (sessionId: SessionId) => boolean
+  conversations: EdgeConversations | undefined
+
+  /** Whether a subagent started by this session is still open in this process. */
+  private hasOpenSubagents(id: SessionId): boolean {
+    return this.context.agents.list().some(agent => agent.session.header.parentSession === id)
+  }
+
+  async currentSession(id: SessionId): Promise<SessionId> {
+    await this.waitForInitialization()
+    return this.conversations!.latest(id)
+  }
+  /** Sessions compacted since the last switch; the next idle moment moves them to a new session. */
+  private readonly compacted = new Set<SessionId>()
 
   /** Page live history in memory or cold history at the Durable Object SQL boundary. */
   async readHistoryPage(

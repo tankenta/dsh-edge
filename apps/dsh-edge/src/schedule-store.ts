@@ -25,6 +25,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { RRule } from '@deepseek-ai/dsh-util-time'
 import { RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
+import { addConversationColumn, EdgeConversations } from './edge-conversation.ts'
 import { insertMainInput, MainQueueFullError, MAIN_WAKE_MS } from './main-session-queue.ts'
 import type {} from './upstream-message-sources.ts'
 
@@ -50,7 +51,10 @@ const MAX_HISTORY_PAGE = 100
 
 interface TaskRow extends Record<string, SqlStorageValue> {
   id: string
+  /** Where its inputs go now; it moves when the conversation switches to a new session. */
   session_id: string
+  /** Whose task it is; the identity shown outside is built from this. */
+  conversation: string
   record: string
   active: number
   due: number
@@ -82,11 +86,13 @@ const NEW_TASK_DELIVERY = JSON.stringify({ earlierUnavailable: false, earlierPru
 export class EdgeSchedule extends TypertRemoteService {
   static inject = ['agents', 'tools', 'sessionPersistence']
   private readonly storage: DurableObjectStorage
+  private readonly conversations: EdgeConversations
 
   constructor(ctx: Context, config: { storage: DurableObjectStorage }) {
     super(ctx, 'schedule')
     this.storage = config.storage
     initializeSchedules(this.storage)
+    this.conversations = new EdgeConversations(this.storage)
     // An idle Session with armed reminders refuses archive; an archiving stop
     // removes them instead of delivering into a closed Session.
     ctx.on('workspace/session-activity', async ({ sessionId }, next) => {
@@ -95,7 +101,8 @@ export class EdgeSchedule extends TypertRemoteService {
       if (active.length === 0) return rest
       return [{ kind: 'schedule', items: active.map(record => ({ id: record.id, label: record.title })) }, ...rest]
     })
-    ctx.on('workspace/session-stop', ({ sessionId }) => {
+    ctx.on('workspace/session-stop', (request) => {
+      const sessionId = this.conversations.latest(request.sessionId)
       const stopped = this.storage.transactionSync(() => {
         const ids = this.storage.sql.exec<{ id: string }>('SELECT id FROM dsh_schedule_tasks WHERE session_id = ? AND active = 1', sessionId).toArray()
         for (const { id } of ids) deleteTask(this.storage, sessionId, id)
@@ -123,7 +130,7 @@ export class EdgeSchedule extends TypertRemoteService {
   async create(sessionId: SessionId, request: LegacyCreate, signal?: AbortSignal): Promise<ScheduleRecord>
   async create(first: SessionId | ScheduleCreateRequest, second?: SessionId | LegacyCreate, signal?: AbortSignal): Promise<ScheduleRecord | ScheduleCatalogEntry> {
     if (typeof first !== 'string') return this.createHost(first, second as SessionId | undefined, signal)
-    const sessionId = first
+    const sessionId = this.conversations.latest(first)
     const request = second as LegacyCreate
     const selectors = [request.at, request.after_seconds, request.every_seconds, request.daily, request.weekly, request.cron]
     if (selectors.filter(value => value !== undefined).length !== 1) {
@@ -146,8 +153,8 @@ export class EdgeSchedule extends TypertRemoteService {
       if (active >= MAX_ACTIVE_SCHEDULES) {
         throw new ScheduleInputError('invalid_rule', `This owner already has ${MAX_ACTIVE_SCHEDULES} active reminders; delete one before creating another.`)
       }
-      this.storage.sql.exec('INSERT INTO dsh_schedule_tasks (id,session_id,record,active,due,created,delivery) VALUES (?,?,?,1,?,?,?)',
-        id, sessionId, JSON.stringify(record), Date.parse(record.scheduledAt), now, NEW_TASK_DELIVERY)
+      this.storage.sql.exec('INSERT INTO dsh_schedule_tasks (id,session_id,conversation,record,active,due,created,delivery) VALUES (?,?,?,?,1,?,?,?)',
+        id, sessionId, this.conversationOf(sessionId), JSON.stringify(record), Date.parse(record.scheduledAt), now, NEW_TASK_DELIVERY)
       await armScheduleWake(this.storage)
     })
     this.changed()
@@ -157,7 +164,7 @@ export class EdgeSchedule extends TypertRemoteService {
   async list(request: { sessionId: SessionId }): Promise<ScheduleRecord[]>
   async list(request?: ScheduleListRequest): Promise<ScheduleListResult>
   async list(request: ScheduleListRequest | { sessionId: SessionId } = {}): Promise<ScheduleListResult | ScheduleRecord[]> {
-    if ('sessionId' in request) return this.rows('WHERE session_id = ? AND active = 1 ORDER BY created, id', request.sessionId).map(recordOf)
+    if ('sessionId' in request) return this.rows('WHERE session_id = ? AND active = 1 ORDER BY created, id', this.conversations.latest(request.sessionId)).map(recordOf)
     const limit = request.limit ?? 100
     const offset = request.offset ?? 0
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500 || !Number.isSafeInteger(offset) || offset < 0 || (request.active !== undefined && typeof request.active !== 'boolean')) {
@@ -176,7 +183,7 @@ export class EdgeSchedule extends TypertRemoteService {
 
   private sortedRows(): TaskRow[] {
     return this.rows('').sort((a, b) =>
-      Number(b.active === 1) - Number(a.active === 1) || a.due - b.due || taskId(a.session_id, a.id).localeCompare(taskId(b.session_id, b.id)))
+      Number(b.active === 1) - Number(a.active === 1) || a.due - b.due || taskId(a.conversation, a.id).localeCompare(taskId(b.conversation, b.id)))
   }
 
   /** At most 256 retained tasks. Resolve only this page's receipt identities by
@@ -212,21 +219,24 @@ export class EdgeSchedule extends TypertRemoteService {
     }
   }
 
+  private conversationOf(sessionId: string): SessionId { return this.conversations.linkOf(sessionId).conversation as SessionId }
+
   private find(id: string): TaskRow | undefined {
     const key = parseTaskId(id)
-    return key === undefined ? undefined : this.rows('WHERE session_id = ? AND id = ?', ...key)[0]
+    // An id handed out by an older release may name a later session of the conversation.
+    return key === undefined ? undefined : this.rows('WHERE conversation = ? AND id = ?', this.conversationOf(key[0]), key[1])[0]
   }
 
   private entry(row: TaskRow, running = executionActive(this.storage, row)): ScheduleCatalogEntry {
     const last = summaryOf(row).last
     return {
-      ...recordOf(row), id: taskId(row.session_id, row.id),
-      target: { kind: 'session', sessionId: row.session_id as SessionId },
-      involvedSessionIds: row.involved === null ? [row.session_id as SessionId] : JSON.parse(row.involved) as SessionId[],
+      ...recordOf(row), id: taskId(row.conversation, row.id),
+      target: { kind: 'session', sessionId: row.conversation as SessionId },
+      involvedSessionIds: row.involved === null ? [row.conversation as SessionId] : JSON.parse(row.involved) as SessionId[],
       status: row.active === 1 ? 'active' : row.active === 2 ? 'paused' : 'ended',
       ...(row.created > 1_000_000_000_000 ? { createdAt: new Date(row.created).toISOString() } : {}),
       ...(row.updated_at === null ? {} : { updatedAt: row.updated_at }),
-      ...(last === undefined ? {} : { lastDelivery: { ...last, targetSessionId: row.session_id as SessionId } }),
+      ...(last === undefined ? {} : { lastDelivery: { ...last, targetSessionId: row.conversation as SessionId } }),
       ...(running ? { executionActive: true as const } : {}),
     }
   }
@@ -240,13 +250,13 @@ export class EdgeSchedule extends TypertRemoteService {
     if (target?.kind !== 'session' || typeof target.sessionId !== 'string' || target.sessionId.length === 0) {
       throw new ScheduleInputError('invalid_rule', 'Edge supports existing-session targets only; choose this_session or an existing Session.')
     }
-    if (this.ctx.get('workspaceRegistry')?.archivedSessionIds.includes(target.sessionId)) {
+    if (this.ctx.get('workspaceRegistry')?.archivedSessionIds.includes(this.conversationOf(target.sessionId))) {
       throw new RemoteError('schedule/target-archived', 'The target Session is archived.', { sessionId: target.sessionId })
     }
     const stored = await this.ctx.sessionPersistence.stat(target.sessionId, signal === undefined ? undefined : { signal })
     if (stored === undefined) throw new ScheduleInputError('invalid_rule', 'The target Session does not exist.')
     if ((stored.header.delegationDepth ?? 0) > 0) throw new ScheduleInputError('subagent_session', 'A delegated Session cannot receive reminders.')
-    return target.sessionId
+    return this.conversations.latest(target.sessionId)
   }
 
   private async createHost(request: ScheduleCreateRequest, actor?: SessionId, signal?: AbortSignal): Promise<ScheduleCatalogEntry> {
@@ -258,12 +268,12 @@ export class EdgeSchedule extends TypertRemoteService {
       signal?.throwIfAborted()
       const count = this.storage.sql.exec<{ count: number }>('SELECT count(*) AS count FROM dsh_schedule_tasks WHERE active != 0').toArray()[0]!.count
       if (count >= MAX_ACTIVE_SCHEDULES) throw new ScheduleInputError('invalid_rule', 'The owner has 128 active or paused tasks; delete one first.')
-      this.storage.sql.exec('INSERT INTO dsh_schedule_tasks (id,session_id,record,active,due,created,delivery,updated_at,involved) VALUES (?,?,?,1,?,?,?,?,?)',
-        record.id, sessionId, JSON.stringify(record), Date.parse(record.scheduledAt), now, NEW_TASK_DELIVERY, new Date(now).toISOString(), JSON.stringify(involvedSessions(undefined, sessionId, actor)))
+      this.storage.sql.exec('INSERT INTO dsh_schedule_tasks (id,session_id,conversation,record,active,due,created,delivery,updated_at,involved) VALUES (?,?,?,?,1,?,?,?,?,?)',
+        record.id, sessionId, this.conversationOf(sessionId), JSON.stringify(record), Date.parse(record.scheduledAt), now, NEW_TASK_DELIVERY, new Date(now).toISOString(), JSON.stringify(involvedSessions(undefined, this.conversationOf(sessionId), actor === undefined ? undefined : this.conversationOf(actor))))
       await armScheduleWake(this.storage)
     })
     this.changed()
-    return this.entry(this.find(taskId(sessionId, record.id))!)
+    return this.entry(this.find(taskId(this.conversationOf(sessionId), record.id))!)
   }
 
   async edit(request: ScheduleEditRequest, actor?: SessionId, signal?: AbortSignal): Promise<ScheduleEditResult> {
@@ -306,7 +316,7 @@ export class EdgeSchedule extends TypertRemoteService {
         const count = this.storage.sql.exec<{ count: number }>('SELECT count(*) AS count FROM dsh_schedule_tasks WHERE active != 0').toArray()[0]!.count
         if (count >= MAX_ACTIVE_SCHEDULES) throw new ScheduleInputError('invalid_rule', 'The owner has 128 active or paused tasks.')
       }
-      const involved = involvedSessions(row.involved, sessionId, actor)
+      const involved = involvedSessions(row.involved, row.conversation as SessionId, actor === undefined ? undefined : this.conversationOf(actor))
       signal?.throwIfAborted()
       this.storage.sql.exec('UPDATE dsh_schedule_tasks SET record = ?, active = ?, due = ?, updated_at = ?, involved = ? WHERE session_id = ? AND id = ?',
         JSON.stringify(next), active, Date.parse(next.scheduledAt), revision(row, now), JSON.stringify(involved), row.session_id, row.id)
@@ -358,7 +368,7 @@ export class EdgeSchedule extends TypertRemoteService {
     if (!Number.isSafeInteger(request.limit) || request.limit < 1 || request.limit > MAX_HISTORY_PAGE) {
       throw new ScheduleInputError('invalid_rule', `limit must be a safe integer from 1 through ${String(MAX_HISTORY_PAGE)}.`)
     }
-    const row = request.sessionId === undefined ? this.find(request.id) : this.rows('WHERE id = ? AND session_id = ?', request.id, request.sessionId)[0]
+    const row = request.sessionId === undefined ? this.find(request.id) : this.rows('WHERE id = ? AND session_id = ?', request.id, this.conversations.latest(request.sessionId))[0]
     if (row === undefined) return { id: request.id, code: 'schedule_not_found' }
     let before = Number.MAX_SAFE_INTEGER
     if (request.before !== undefined) {
@@ -372,7 +382,7 @@ export class EdgeSchedule extends TypertRemoteService {
       `SELECT message_id, scheduled_at, delivered_at, prompt FROM dsh_schedule_deliveries
        WHERE session_id = ? AND task_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`,
       row.session_id, row.id, before, request.limit + 1).toArray()
-    const records = rows.slice(0, request.limit).map(delivery => deliveryRecordOf(delivery, row.session_id))
+    const records = rows.slice(0, request.limit).map(delivery => deliveryRecordOf(delivery, row.conversation))
     const summary = summaryOf(row)
     return {
       id: request.id,
@@ -387,8 +397,9 @@ export class EdgeSchedule extends TypertRemoteService {
   async delete(request: ScheduleDeleteRequest, signal?: AbortSignal): Promise<ScheduleDeleteResult> {
     signal?.throwIfAborted()
     const deleted = this.storage.transactionSync(() => {
-      if (!deleteTask(this.storage, request.sessionId, request.id)) return false
-      pruneScheduleRetry(this.storage, request.sessionId)
+      const sessionId = this.conversations.latest(request.sessionId)
+      if (!deleteTask(this.storage, sessionId, request.id)) return false
+      pruneScheduleRetry(this.storage, sessionId)
       return true
     })
     if (!deleted) return { id: request.id, deleted: false, code: 'schedule_not_found' }
@@ -401,13 +412,13 @@ export class EdgeSchedule extends TypertRemoteService {
     // Read, check `expected`, and write in one transaction, so an overlapping
     // update or delete yields a conflict or not-found instead of a lost write.
     const result = await this.storage.transaction(async () => {
-      const row = this.rows('WHERE id = ? AND session_id = ?', request.id, request.sessionId)[0]
+      const row = this.rows('WHERE id = ? AND session_id = ?', request.id, this.conversations.latest(request.sessionId))[0]
       if (row === undefined) return { id: request.id, updated: false, code: 'schedule_not_found' } as const
       if (row.active !== 1) return { id: request.id, updated: false, code: 'schedule_ended' } as const
       const result = resolveScheduleUpdate(recordOf(row), request, Date.now())
       if (!('record' in result) || !result.updated) return result
       this.storage.sql.exec('UPDATE dsh_schedule_tasks SET record = ?, due = ? WHERE session_id = ? AND id = ?',
-        JSON.stringify(result.record), Date.parse(result.record.scheduledAt), request.sessionId, request.id)
+        JSON.stringify(result.record), Date.parse(result.record.scheduledAt), row.session_id, request.id)
       await armScheduleWake(this.storage)
       return result
     })
@@ -416,7 +427,7 @@ export class EdgeSchedule extends TypertRemoteService {
   }
 
   private rows(clause: string, ...bindings: SqlStorageValue[]): TaskRow[] {
-    return this.storage.sql.exec<TaskRow>(`SELECT id, session_id, record, active, due, delivery, created, updated_at, involved FROM dsh_schedule_tasks ${clause}`, ...bindings).toArray()
+    return this.storage.sql.exec<TaskRow>(`SELECT id, session_id, conversation, record, active, due, delivery, created, updated_at, involved FROM dsh_schedule_tasks ${clause}`, ...bindings).toArray()
   }
 }
 
@@ -546,6 +557,7 @@ export function initializeSchedules(storage: DurableObjectStorage): void {
   const columns = new Set(storage.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('dsh_schedule_tasks')").toArray().map(row => row.name))
   if (!columns.has('updated_at')) storage.sql.exec('ALTER TABLE dsh_schedule_tasks ADD COLUMN updated_at TEXT')
   if (!columns.has('involved')) storage.sql.exec('ALTER TABLE dsh_schedule_tasks ADD COLUMN involved TEXT')
+  addConversationColumn(storage, 'dsh_schedule_tasks', 'session_id')
   // Saved deliveries in append order per task; the key is the table, so a delivery writes one row.
   storage.sql.exec(`CREATE TABLE IF NOT EXISTS dsh_schedule_deliveries (
     session_id TEXT NOT NULL, task_id TEXT NOT NULL, seq INTEGER NOT NULL,
@@ -574,8 +586,8 @@ function importSessionSchedules(storage: DurableObjectStorage): void {
         console.warn(`dsh-edge: skipped an unreadable legacy reminder in session ${row.session_id}.`, error)
         continue
       }
-      storage.sql.exec('INSERT OR IGNORE INTO dsh_schedule_tasks (id,session_id,record,active,due,created) VALUES (?,?,?,1,?,?)',
-        record.id, row.session_id, JSON.stringify(record), Date.parse(record.scheduledAt), row.created_seq)
+      storage.sql.exec('INSERT OR IGNORE INTO dsh_schedule_tasks (id,session_id,conversation,record,active,due,created) VALUES (?,?,?,?,1,?,?)',
+        record.id, row.session_id, row.session_id, JSON.stringify(record), Date.parse(record.scheduledAt), row.created_seq)
     }
     storage.sql.exec('DROP TABLE dsh_schedule_active')
     storage.sql.exec('DROP TABLE IF EXISTS dsh_runtime_schedule_reservation')
@@ -628,14 +640,15 @@ function pruneScheduleRetry(storage: DurableObjectStorage, sessionId: string): v
  */
 export function dispatchDueSchedules(storage: DurableObjectStorage, sessionId: string, now: number): boolean {
   return storage.transactionSync(() => {
-    const dueRows = storage.sql.exec<TaskRow>(`SELECT id, session_id, record, active, delivery, created, updated_at, involved FROM dsh_schedule_tasks
+    const dueRows = storage.sql.exec<TaskRow>(`SELECT id, session_id, conversation, record, active, delivery, created, updated_at, involved FROM dsh_schedule_tasks
       WHERE session_id = ? AND active = 1 AND due <= ? ORDER BY due, created`, sessionId, now).toArray()
     const due = dueRows.filter(row => !executionActive(storage, row)).map(recordOf)
     if (due.length === 0) return false
+    const { conversation } = dueRows[0]!
     const oneShot = due.find(record => !isRecurringScheduleRecord(record))
     const group = oneShot === undefined ? due : [oneShot]
     const occurrences = group.filter(isRecurringScheduleRecord).map(record => ({ record, ...resolveRecurringOccurrence(record, now) }))
-    const text = oneShot !== undefined ? renderReminderFraming({ ...oneShot, id: taskId(sessionId, oneShot.id) }) : renderRecurringReminderBatchFraming(occurrences.map(item => ({ ...item, record: { ...item.record, id: taskId(sessionId, item.record.id) } })))
+    const text = oneShot !== undefined ? renderReminderFraming({ ...oneShot, id: taskId(conversation, oneShot.id) }) : renderRecurringReminderBatchFraming(occurrences.map(item => ({ ...item, record: { ...item.record, id: taskId(conversation, item.record.id) } })))
     const id = `schedule:${group[0]!.id}:${Date.parse(group[0]!.scheduledAt)}`
     const message = freezeMessage({ ...createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'schedule' } }), id: MessageId(id) })
     try {

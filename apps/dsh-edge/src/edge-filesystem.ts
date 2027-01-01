@@ -117,8 +117,15 @@ function pathType(entry: { isFile: boolean; isDirectory: boolean; isSymbolicLink
   return 'other'
 }
 
+interface EdgeFileBinding {
+  readonly vfs: EdgeVfs
+  readonly cwd: string
+  /** The binding that `runConfined` narrowed. */
+  readonly outer?: EdgeFileBinding
+}
+
 export class EdgeFileSystem extends FileSystem {
-  private static storage = new AsyncLocalStorage<{ vfs: EdgeVfs; cwd: string }>()
+  private static storage = new AsyncLocalStorage<EdgeFileBinding>()
   /** Per-target tail promise, as in upstream's LocalFileSystem: a guarded write's
    * stat → version check → write cannot interleave with another write or edit of
    * the same file, so one wins and the rest see its version and fail as stale.
@@ -140,8 +147,14 @@ export class EdgeFileSystem extends FileSystem {
 
   /** Run with the bound files limited to one folder. */
   runConfined<T>(root: string, confine: (vfs: EdgeVfs, root: string) => EdgeVfs, fn: () => Promise<T>): Promise<T> {
-    const { vfs } = this.requireBinding()
-    return EdgeFileSystem.storage.run({ vfs: confine(vfs, root), cwd: root }, fn)
+    const binding = this.requireBinding()
+    return EdgeFileSystem.storage.run({ vfs: confine(binding.vfs, root), cwd: root, outer: binding.outer ?? binding }, fn)
+  }
+
+  /** Run with the files bound before `runConfined`, for work that confined code starts on another agent's behalf. */
+  runUnconfined<T>(fn: () => T): T {
+    const outer = EdgeFileSystem.storage.getStore()?.outer
+    return outer === undefined ? fn() : EdgeFileSystem.storage.run(outer, fn)
   }
 
   /** The bound workspace files and working directory, for Edge's VFS-backed search tools. */
@@ -149,7 +162,7 @@ export class EdgeFileSystem extends FileSystem {
     return this.requireBinding()
   }
 
-  private requireBinding(): { vfs: EdgeVfs; cwd: string } {
+  private requireBinding(): EdgeFileBinding {
     const binding = EdgeFileSystem.storage.getStore()
     if (binding === undefined) {
       throw new FsError(

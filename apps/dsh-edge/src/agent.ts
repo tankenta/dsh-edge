@@ -36,7 +36,9 @@ export const EDGE_DELEGATION_GUIDANCE = 'Start independent delegations with `sub
   + 'assistant message. Then tell the user in one short sentence what is running and end your turn, so that they can talk to '
   + 'you meanwhile; each result starts a new turn. Do not do, check, or repeat delegated work yourself, and do not sleep or '
   + 'poll. Continue only with a different task the user asked for. If a result arrives while you still need others, end your '
-  + 'turn again and give the full answer once they are in.'
+  + 'turn again and give the full answer once they are in. Ask for results in the message itself, not in a file: a subagent '
+  + 'writes only in its own folder, `/workspace/subagents/<its id>`, so look there for any file it mentions. If a result is '
+  + 'missing or cut short, ask that subagent again with `send_message` and end your turn.'
 
 /** The persona prefix for a deployment whose bash layer runs on `shell`. */
 export function edgeSystemPrompt(shell: EdgeRuntimeProviderDescriptor['shell']): string {

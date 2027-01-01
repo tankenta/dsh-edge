@@ -104,6 +104,8 @@ import * as ToolWorkingDirectory from '@deepseek-ai/dsh-tool-working-directory'
 import { EdgeTokenMeter, EdgeToolResultPruner } from './edge-token-meter.ts'
 import { createEdgeCompaction, EDGE_COMPACTION_SETTINGS } from './edge-compaction.ts'
 import { buildHandoverSeed, EdgeConversations, firstOwn } from './edge-conversation.ts'
+import { EdgeJobs } from './edge-jobs.ts'
+import * as EdgeJobsPlugin from './edge-jobs.ts'
 import { SubagentRoles } from './edge-subagent-roles.ts'
 import * as EdgeMemory from './edge-memory.ts'
 import * as TimeContext from '@deepseek-ai/dsh-time-context'
@@ -200,6 +202,7 @@ interface EdgeSessionStoreConfig {
   withWorkspaceFiles<T>(read: (files: EdgeWorkspaceFiles) => Promise<T>): Promise<T>
   /** Borrow the workspace VFS for as long as a verbatim file attachment streams. */
   openAttachmentFiles?: OpenAttachmentFiles
+  onJobsChanged?: () => void
   /** Whether a turn or an agent-scoped call is using the session. */
   isInUse?: (sessionId: SessionId) => boolean
   onLateSessionEvent?: (sessionId: SessionId, event: SessionEvent) => void
@@ -973,6 +976,8 @@ export class EdgeSessionStore {
     const roles = new SubagentRoles(storage)
     await this.context.plugin(EdgeMemory, { storage, roles }).await()
     this.conversations = new EdgeConversations(storage)
+    this.jobs = new EdgeJobs(storage, this.conversations)
+    await this.context.plugin(EdgeJobsPlugin, { storage, jobs: this.jobs, wake: () => { config.onJobsChanged?.() } }).await()
     this.context.on('session/event', (session, event) => {
       if (event.type === 'compaction/end' && event.data.error === undefined) this.compacted.add(session.id)
     })
@@ -2260,12 +2265,21 @@ export class EdgeSessionStore {
 
   private readonly isInUse: (sessionId: SessionId) => boolean
   conversations: EdgeConversations | undefined
+  jobs: EdgeJobs | undefined
 
   /** Whether a subagent started by this session is still open in this process. */
   private hasOpenSubagents(id: SessionId): boolean {
     return this.context.agents.list().some(agent => agent.session.header.parentSession === id)
   }
 
+  isOpen(id: SessionId): boolean { return this.context.agents.get(id) !== undefined }
+
+  /** Continue a subagent that a restart cut off, under the parent it reports to. */
+  async resumeSubagent(parent: Agent, child: SessionId, shell: EdgeShell): Promise<void> {
+    if (this.shells.get(parent.id) === undefined) this.shells.bind(parent.id, shell, parent.session.header.cwd ?? '/workspace')
+    await this.context.subagents.sendMessage(parent, child, [{ type: 'text', text: '[auto-resume] The host restarted before you finished. '
+      + 'Continue from the results already recorded above, do not redo them, and end with your result.' }], { signal: AbortSignal.timeout(30_000) })
+  }
   async currentSession(id: SessionId): Promise<SessionId> {
     await this.waitForInitialization()
     return this.conversations!.latest(id)

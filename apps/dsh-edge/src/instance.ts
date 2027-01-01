@@ -120,6 +120,7 @@ import {
   resolveEdgeAttachmentStorage,
 } from './edge-attachment-store.ts'
 
+import { JOB_MAX_ATTEMPTS } from './edge-jobs.ts'
 import { MainSessionQueue, SteeringAdmissions, MAIN_WAKE_MS, MAIN_RUN_TIMEOUT_MS, type MainInput } from './main-session-queue.ts'
 
 const EDGE_WORKSPACE_PATH = '/workspace'
@@ -388,6 +389,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
           [Symbol.dispose]: () => { workspace[Symbol.dispose]() },
         }
       },
+      onJobsChanged: () => { this.jobsChanged() },
       isInUse: sessionId => this.activeTurns.has(sessionId) || this.controlled.has(sessionId),
       onLateSessionEvent: (sessionId, event) => {
         this.publishSessionEvent(sessionId, event)
@@ -562,6 +564,14 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
           await this.sessions.setApprovalMode(body.mode)
           return jsonResponse({ mode: body.mode })
         }
+      }
+      if (url.pathname === '/api/approvals') {
+        if (request.method === 'GET') return jsonResponse({ approvals: this.sessions.jobs!.approvals() })
+        const body = await request.json().catch(() => ({})) as { id?: unknown; approved?: unknown }
+        if (!Number.isSafeInteger(body.id) || typeof body.approved !== 'boolean') return jsonResponse({ error: 'id and approved are required' }, 400)
+        const accepted = this.sessions.jobs!.decide(body.id as number, body.approved)
+        this.jobsChanged()
+        return jsonResponse({ accepted })
       }
       if (url.pathname === '/api/tool-settings') {
         if (request.method === 'GET') return jsonResponse(await this.sessions.getToolSettings())
@@ -808,14 +818,52 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     const work = this.mainQueue.hasWork()
       ? Date.now() + (this.mainDriving || this.mainQueue.current() !== undefined ? MAIN_WAKE_MS : 1)
       : undefined
+    // A subagent has no alarm of its own; this one restarts it if the host stops.
+    const subagent = (this.sessions.jobs?.unfinished().length ?? 0) > 0 ? Date.now() + MAIN_WAKE_MS : undefined
     const schedule = nextSchedule(this.ctx.storage)
     const due = scheduleWakeTime(schedule?.due, this.mainDriving)
     const container = this.ctx.container?.running === true ? this.containerActivity.deadline() : undefined
-    const times = [expiry, work, due, container].filter((time): time is number => time !== undefined)
+    const times = [expiry, work, subagent, due, container].filter((time): time is number => time !== undefined)
     const next = times.length === 0 ? undefined : Math.min(...times)
     if (next === undefined) {
       if (scheduled !== null) await this.ctx.storage.deleteAlarm()
-    } else if (scheduled === null || next < scheduled || (work === undefined && next !== scheduled)) await this.ctx.storage.setAlarm(next)
+    } else if (scheduled === null || next < scheduled || (work === undefined && subagent === undefined && next !== scheduled)) await this.ctx.storage.setAlarm(next)
+  }
+
+  private jobsChanged(): void {
+    void this.scheduleMainWake().catch((error: unknown) => { console.error('dsh-edge job wake failed.', error) })
+    if (this.mainQueue.hasWork()) queueMicrotask(() => { this.kickMain() })
+  }
+
+  private jobsRecovered = false
+  /** Bring back subagents this process does not hold, and results that never reached the conversation. */
+  private async recoverJobs(): Promise<void> {
+    const jobs = this.sessions.jobs
+    if (jobs === undefined || this.jobsRecovered) return
+    let again = false
+    for (const row of jobs.unfinished()) {
+      const child = SessionId(row.child)
+      if (this.sessions.isOpen(child)) continue
+      if (row.state !== 'running') { jobs.deliver(row.child); continue }
+      const parent = this.sessions.conversations!.current(row.conversation)
+      if (row.attempts >= JOB_MAX_ATTEMPTS || parent !== row.parent) {
+        jobs.finished(row.child, '(interrupted by restarts and not completed)', false)
+        continue
+      }
+      jobs.attempt(row.child)
+      try {
+        const { agent } = await this.sessions.getOrResumeAgent(parent, this.model)
+        const { commandTimeoutPolicy } = resolveEdgeDeploymentConfig(this.env)
+        const workspace = await this.workspace()
+        const resume = () => this.sessions.resumeSubagent(agent, child, this.workspaceShell(workspace, commandTimeoutPolicy))
+        const fs = this.sessions.filesystem()
+        await (fs === undefined ? resume() : fs.runInScope(workspace.fs as never, agent.session.header.cwd ?? '/workspace', resume))
+      } catch (error) {
+        again = true
+        console.error('dsh-edge subagent resume failed; it is retried on the next wake.', error)
+      }
+    }
+    this.jobsRecovered = !again
   }
 
   private kickMain(): void {
@@ -842,6 +890,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
           }
         }
       }
+      await this.recoverJobs()
       do {
         const due = nextSchedule(this.ctx.storage)
         if (due !== undefined && due.due <= Date.now()) {

@@ -13,5 +13,7 @@ declare module '@deepseek-ai/dsh-llm' {
     'schedule': { kind: 'schedule' } & ContextFormed
     /** Edge: the continuation of a run that a restart or the time limit cut off. */
     'auto-resume': { kind: 'auto-resume' }
+    /** Edge: a subagent result or an approval decision. */
+    'background-job': { kind: 'background-job' }
   }
 }

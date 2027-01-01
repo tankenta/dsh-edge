@@ -87,6 +87,8 @@ Each background subagent has a row in a job table. Within about 30 seconds of a 
 
 `edge-jobs.ts` also stores approval requests: a tool configured in `approvalTools` only records its call and returns at once, so the conversation can go on while the user decides. `GET /api/approvals` lists the requests and `POST /api/approvals` decides one with `{"id", "approved"}`; the agent then runs the recorded call with `run_approved`. A call cut off midway is reported as having an unknown outcome and is never repeated. No tool uses this yet, and the Web client has no screen for it.
 
+`edge-push.ts` sends Web Push notifications. The deployment makes its own VAPID key pair on first use, so there is nothing to set up. `GET /api/push` returns the public key and each device's last delivery status, `POST` and `DELETE /api/push/subscriptions` add and remove a browser's `PushSubscription`, and `POST /api/push/test` sends one device a test. Only the browsers' own push services are accepted as endpoints, and the content is encrypted to the device. Nothing sends notifications by itself yet, and the Web client has no screen for it.
+
 ## Find what you need
 
 - [Subsystem wiki with architecture and roadmap](https://github.com/pawaca/dsh-edge/wiki)

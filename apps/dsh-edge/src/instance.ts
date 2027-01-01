@@ -7,6 +7,7 @@ import { reclaimUnreferencedBlobs } from './edge-vfs-reclaim.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { EdgeMcpServerConfig } from './edge-mcp-manager.ts'
 import { resolveEdgePersonality } from './edge-personality.ts'
+import { EdgePush, parsePushSubscription } from './edge-push.ts'
 
 import {
   getWorkspace,
@@ -136,6 +137,8 @@ const MAX_REPLAY_EVENT_LIMIT = 256
 const SPILL_SWEPT_AT_KEY = 'dsh-edge:spill-swept-at'
 /** The daily sweep's progress: the spill directory offset and the VFS blob hash to continue after. */
 interface SpillSweepRecord { at: number; cursor: number; complete: boolean; blobCursor?: string }
+/** Longest wait before a test notification, kept short because nothing survives an eviction. */
+const MAX_PUSH_TEST_DELAY_SECONDS = 30
 /** Upstream's route for showing a workspace file in the Web client (`SessionMediaReferences`). */
 const WORKSPACE_FILE_ROUTE = '/api/file'
 
@@ -423,6 +426,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
   private readonly model = resolveEdgeModel(this.env.DEEPSEEK_MODEL)
   private readonly mainQueue = new MainSessionQueue(this.ctx.storage)
   private readonly steeringAdmissions = new SteeringAdmissions()
+  private readonly push = new EdgePush(this.ctx.storage)
   private mainDriving = false
   private mainStreamCount = 0
   private readonly controlTarget = new AsyncLocalStorage<EdgeTurnId>()
@@ -543,6 +547,8 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
           return await this.withWorkspaceFileScope(() => route(request))
         }
       }
+      // Ahead of Typert RPC parsing for the same reason.
+      if (url.pathname === '/api/push' || url.pathname.startsWith('/api/push/')) return await this.handlePush(request, url)
       const typertResponse = await this.handleTypertRpc(request, url)
       if (typertResponse !== undefined) return typertResponse
       if (url.pathname === '/api/events.mux' || url.pathname === '/api/events.host') {
@@ -781,6 +787,40 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
       await discardUnreadRequestBody(request)
       return errorResponse(error)
     }
+  }
+
+  /** Register this browser for notifications, remove it, or send it a test. */
+  private async handlePush(request: Request, url: URL): Promise<Response> {
+    const route = `${request.method} ${url.pathname}`
+    if (route === 'GET /api/push') {
+      return jsonResponse({ publicKey: await this.push.publicKey(), subscriptions: this.push.subscriptions() })
+    }
+    const body = await readJsonObject(request, MAX_SESSION_CREATE_BODY_BYTES)
+    if (route === 'POST /api/push/subscriptions') {
+      this.push.subscribe(parsePushSubscription(body))
+      return jsonResponse({ ok: true })
+    }
+    if (typeof body.endpoint !== 'string') throw new EdgeHttpError(400, 'endpoint is required.')
+    const { endpoint } = body
+    if (route === 'DELETE /api/push/subscriptions') {
+      this.push.unsubscribe(endpoint)
+      return jsonResponse({ ok: true })
+    }
+    if (route === 'POST /api/push/test') {
+      const { title, body: text, path = '/', delaySeconds = 0 } = body
+      if (typeof title !== 'string' || title === '' || typeof text !== 'string') throw new EdgeHttpError(400, 'title and body are required.')
+      if (typeof path !== 'string' || !path.startsWith('/') || new URL(path, url.origin).origin !== url.origin) throw new EdgeHttpError(400, 'path must be a path of this deployment.')
+      if (typeof delaySeconds !== 'number' || !(delaySeconds >= 0 && delaySeconds <= MAX_PUSH_TEST_DELAY_SECONDS)) {
+        throw new EdgeHttpError(400, `delaySeconds must be from 0 to ${String(MAX_PUSH_TEST_DELAY_SECONDS)}.`)
+      }
+      const send = () => this.push.send({ title, body: text, navigate: new URL(path, url.origin).href }, url.origin, endpoint)
+      if (delaySeconds === 0) return jsonResponse({ statuses: await send() })
+      // The delay leaves time to close the app; the outcome is then in GET /api/push.
+      this.ctx.waitUntil(new Promise(resolve => setTimeout(resolve, delaySeconds * 1_000)).then(send)
+        .catch((error: unknown) => { console.error('dsh-edge test notification failed.', error) }))
+      return jsonResponse({ scheduled: true }, 202)
+    }
+    throw new EdgeHttpError(404, 'Push route not found.')
   }
 
   override webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): void {

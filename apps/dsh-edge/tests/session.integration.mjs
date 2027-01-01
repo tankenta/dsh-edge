@@ -814,6 +814,17 @@ try {
   assert.equal(described.body.result.ok, true)
   assert.equal(described.body.result.value.cwd, '/workspace')
   assert.equal(described.body.result.value.model, 'deepseek-v4-pro')
+  // Web Push in the Workers runtime: the key pair is made once, a browser registers, and an unknown endpoint is refused.
+  const push = async (method, path, body) => await jsonRequest(`/api/push${path}`, { method, ...body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } })
+  const pushState = (await push('GET', '')).body
+  assert.equal(Buffer.from(pushState.publicKey, 'base64url').length, 65)
+  const device = { endpoint: 'https://web.push.apple.com/integration', keys: { p256dh: pushState.publicKey, auth: 'BTBZMqHH6r4Tts7J_aSIgg' } }
+  assert.equal((await push('POST', '/subscriptions', { ...device, endpoint: 'https://example.com/x' })).response.status, 400)
+  assert.equal((await push('POST', '/subscriptions', device)).response.status, 200)
+  assert.deepEqual((await push('GET', '')).body, { publicKey: pushState.publicKey, subscriptions: [{ endpoint: device.endpoint, lastStatus: null, lastSent: null }] })
+  assert.equal((await push('POST', '/test', { endpoint: device.endpoint, title: 'x', body: 'y', path: '//example.com/' })).response.status, 400)
+  assert.equal((await push('DELETE', '/subscriptions', { endpoint: device.endpoint })).response.status, 200)
+  assert.deepEqual((await push('GET', '')).body.subscriptions, [])
   // The upstream forwarded-event source (dsh-api-remotes) registered with the
   // gateway inside the Worker: the browser's `$events` stream opens with the
   // ready frame, and the gateway-owned `$events/result` unary endpoint reaches

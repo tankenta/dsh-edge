@@ -87,6 +87,8 @@ Edge 用 Durable Object alarm 替代上游仅在活跃 Agent 中存在的 timer�
 
 `edge-jobs.ts` 还保存审批请求：在 `approvalTools` 中配置的工具只记录调用并立即返回，用户做决定期间对话可以继续。`GET /api/approvals` 列出请求，`POST /api/approvals` 以 `{"id", "approved"}` 决定一项；随后 agent 用 `run_approved` 执行所记录的调用。中途被打断的调用会报告为结果未知，绝不重复。目前没有工具使用它，Web 客户端也没有对应界面。
 
+`edge-push.ts` 发送 Web Push 通知。部署在首次使用时自行生成 VAPID 密钥对，因此无需任何设置。`GET /api/push` 返回公钥和每台设备最近一次的送达状态，`POST` 与 `DELETE /api/push/subscriptions` 添加和移除浏览器的 `PushSubscription`，`POST /api/push/test` 向一台设备发送测试通知。只接受各浏览器自己的推送服务作为 endpoint，内容会针对设备加密。目前没有任何功能会自动发送通知，Web 客户端也没有对应界面。
+
 ## 快速导航
 
 - [子系统 wiki：架构与路线图](https://github.com/pawaca/dsh-edge/wiki)

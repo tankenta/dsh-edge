@@ -119,7 +119,6 @@
     "@deepseek-ai/dsh-storage": "0.2.2-rc.1",
     "@deepseek-ai/dsh-storage-domain": "0.2.2-rc.1",
     "@deepseek-ai/dsh-subagent": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-subagent-fork-in-process": "0.2.2-rc.1",
     "@deepseek-ai/dsh-subagent-spawn-in-process": "0.2.2-rc.1",
     "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.1",
     "@deepseek-ai/dsh-time-context": "0.2.2-rc.1",

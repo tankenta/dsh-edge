@@ -204,6 +204,10 @@
       "status": "substitute",
       "reason": "DurableObjectStorageBackend in do-storage-backend.ts."
     },
+    "@deepseek-ai/dsh-subagent-fork-in-process": {
+      "status": "declined",
+      "reason": "Its child starts from the whole conversation, private details included. subagent_analyze (edge-analysis-subagent.ts) hands over a summary and the latest exchanges instead."
+    },
     "@deepseek-ai/dsh-subprocess-local": {
       "status": "not-applicable",
       "reason": "Host-OS process sandboxing, subprocesses, and shell environment."

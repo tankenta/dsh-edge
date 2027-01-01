@@ -107,6 +107,7 @@ import { buildHandoverSeed, EdgeConversations, firstOwn } from './edge-conversat
 import { EdgeJobs } from './edge-jobs.ts'
 import * as EdgeJobsPlugin from './edge-jobs.ts'
 import { SubagentRoles } from './edge-subagent-roles.ts'
+import * as EdgeSubagentScope from './edge-subagent-scope.ts'
 import * as EdgeMemory from './edge-memory.ts'
 import * as TimeContext from '@deepseek-ai/dsh-time-context'
 import * as ToolSchedule from '@deepseek-ai/dsh-tool-schedule'
@@ -892,11 +893,7 @@ export class EdgeSessionStore {
         '@deepseek-ai/dsh-subagent-spawn-in-process' as string
       )
       await this.context.plugin(SpawnInProcess, { providerName: 'spawn' }).await()
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
-      const ForkInProcess = await import(
-        '@deepseek-ai/dsh-subagent-fork-in-process' as string
-      )
-      await this.context.plugin(ForkInProcess, { providerName: 'fork' }).await()
+      // No `fork` provider: its child would start from the user's whole conversation.
     }
     {
       // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
@@ -919,14 +916,6 @@ export class EdgeSessionStore {
         provider: 'spawn',
         modelSelection: true,
         modelDiscovery: true,
-      }).await()
-      // A second instance over the fork backend: its child starts from the
-      // parent's completed turns instead of a standalone prompt, on the
-      // parent's model. Each selecting instance registers its own
-      // `list_subagent_models` on the agent, so only `subagent` selects.
-      await composition.plugin(ToolSubagent, {
-        provider: 'fork',
-        toolName: 'subagent_fork',
       }).await()
       // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
       const ToolSubagentControl = await import(
@@ -975,6 +964,7 @@ export class EdgeSessionStore {
     await this.context.plugin(ToolSchedule).await()
     const roles = new SubagentRoles(storage)
     await this.context.plugin(EdgeMemory, { storage, roles }).await()
+    await this.context.plugin(EdgeSubagentScope, { roles }).await()
     this.conversations = new EdgeConversations(storage)
     this.jobs = new EdgeJobs(storage, this.conversations)
     await this.context.plugin(EdgeJobsPlugin, { storage, jobs: this.jobs, wake: () => { config.onJobsChanged?.() } }).await()

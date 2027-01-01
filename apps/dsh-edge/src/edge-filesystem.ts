@@ -138,6 +138,12 @@ export class EdgeFileSystem extends FileSystem {
     return EdgeFileSystem.storage.run({ vfs, cwd }, fn)
   }
 
+  /** Run with the bound files limited to one folder. */
+  runConfined<T>(root: string, confine: (vfs: EdgeVfs, root: string) => EdgeVfs, fn: () => Promise<T>): Promise<T> {
+    const { vfs } = this.requireBinding()
+    return EdgeFileSystem.storage.run({ vfs: confine(vfs, root), cwd: root }, fn)
+  }
+
   /** The bound workspace files and working directory, for Edge's VFS-backed search tools. */
   searchScope(): { readonly vfs: EdgeVfs; readonly cwd: string } {
     return this.requireBinding()

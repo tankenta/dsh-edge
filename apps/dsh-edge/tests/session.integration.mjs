@@ -3170,6 +3170,21 @@ try {
   assert.ok(directory.value.some(entry => entry.provider === 'openrouter' && entry.settingsNs === piAiNs), JSON.stringify(directory.value.slice(0, 3)))
   const draft = (await typertRpc('llm', 'discoverModels', { settingsNs: piAiNs, request: { baseURL: mock.url, api: 'openai-completions', apiKey: 'sk-draft-0123456789' } })).body.result
   assert.deepEqual(draft.value?.map(model => model.id), ['mock-gpt', 'mock-gpt-mini'], JSON.stringify(draft))
+  // The DeepInfra key comes from the Worker secret and goes only to DeepInfra.
+  assert.deepEqual((await rpc('credentials.describe', { refs: ['DEEPINFRA_API_KEY'] })).body.result.value.credentials.DEEPINFRA_API_KEY,
+    { configured: true, source: 'worker-secret', writable: false })
+  const shadowed = (await rpc('credentials.set', { ref: 'DEEPINFRA_API_KEY', value: 'sk-page-0123456789' })).body.result
+  assert.equal(shadowed.ok, false)
+  assert.match(shadowed.error.message, /set as a Worker secret/u)
+  const deepInfraRoute = { api: 'openai-completions', baseURL: 'https://api.deepinfra.com/v1/openai', apiKeyEnv: 'DEEPINFRA_API_KEY', models: [{ id: 'flash' }] }
+  const redirected = (await rpc('settings.update', { ns: piAiNs, patch: { providers: { deepinfra: { ...deepInfraRoute, baseURL: mock.url } } } })).body.result
+  assert.equal(redirected.ok, false)
+  assert.match(redirected.error.message, /may only be sent to/u)
+  assert.equal((await rpc('settings.update', { ns: piAiNs, patch: { providers: { deepinfra: deepInfraRoute } } })).body.result.ok, true)
+  const redirectedDraft = (await typertRpc('llm', 'discoverModels', { settingsNs: piAiNs, request: { provider: 'deepinfra', baseURL: mock.url, api: 'openai-completions' } })).body.result
+  assert.equal(redirectedDraft.ok, false)
+  assert.match(redirectedDraft.error.message, /may only be sent to/u)
+  assert.equal((await rpc('settings.replace', { ns: piAiNs, section: {} })).body.result.ok, true)
   const routes = {
     'mock-openai': { displayName: 'Mock OpenAI', api: 'openai-completions', baseURL: mock.url, apiKeyEnv: 'MOCK_OPENAI_API_KEY', models: [{ id: 'mock-gpt', name: 'Mock GPT' }] },
     'mock-anthropic': { displayName: 'Mock Anthropic', api: 'anthropic-messages', baseURL: mock.url, apiKeyEnv: 'MOCK_ANTHROPIC_API_KEY', models: [{ id: 'mock-claude', name: 'Mock Claude' }] },
@@ -3329,6 +3344,7 @@ async function startWorker(overrides = {}) {
     persistTo: persistedState,
     vars: {
       DEEPSEEK_API_KEY: 'integration-test-key',
+      DEEPINFRA_API_KEY: 'deepinfra-secret-key',
       DEEPSEEK_BASE_URL: mock.url,
       DEEPSEEK_SEARCH_BASE_URL: `${mock.url}/anthropic/v1`,
       DEEPSEEK_MAX_OUTPUT_TOKENS: '16384',

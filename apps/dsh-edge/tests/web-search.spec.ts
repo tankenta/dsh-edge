@@ -82,6 +82,8 @@ describe('dsh-edge Web Search composition', () => {
       await search()
       await expect(edgeSettings(ctx).update(WEB_SEARCH_SETTINGS_NAMESPACE, { baseURL: 'https://user:secret@other.test/v1' }))
         .rejects.toThrow(/without credentials/u)
+      await expect(edgeSettings(ctx).update(WEB_SEARCH_SETTINGS_NAMESPACE, { apiKeyEnv: 'DEEPINFRA_API_KEY' }))
+        .rejects.toThrow(/may only be sent to/u)
       await edgeSettings(ctx).update(WEB_SEARCH_SETTINGS_NAMESPACE, { baseURL: 'https://other.test/anthropic/v1/' })
       await new Promise(resolve => setTimeout(resolve, 0))
       await search()

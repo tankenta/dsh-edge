@@ -24,7 +24,7 @@ import type {
   ImageAttachmentRef,
 } from '@deepseek-ai/dsh-attachment'
 import { credentialRef, type CredentialInfo } from '@deepseek-ai/dsh-credentials'
-import LlmRuntime, { ReasoningEffortId, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { ReasoningEffortId, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm/types'
 import MessageFeedbackService from '@deepseek-ai/dsh-message-feedback'
 import {
@@ -137,7 +137,7 @@ import {
   type EdgeShell,
 } from './agent.ts'
 import { DeepSeekFileStore } from '@deepseek-ai/dsh-llm-deepseek'
-import { mountDeepSeekProvider, mountPiAiProvider } from './edge-llm-settings.ts'
+import { EdgeLlmRuntime, mountDeepSeekProvider, mountPiAiProvider } from './edge-llm-settings.ts'
 import { DurableObjectUploadIndex } from './do-upload-index.ts'
 import {
   EdgeDoAttachmentStore,
@@ -185,6 +185,7 @@ const MAX_FORK_EVENTS = 8_192
 
 interface EdgeSessionStoreConfig {
   readDeepSeekApiKey(): string | undefined
+  readDeepInfraApiKey?(): string | undefined
   searchBaseURL?: string
   attachmentStorage: EdgeAttachmentStorage
   attachmentBucket?: R2Bucket
@@ -418,6 +419,7 @@ export class EdgeSessionStore {
     await this.context.plugin(EdgeCredentialProvider, {
       storage,
       readDeepSeekApiKey: () => config.readDeepSeekApiKey(),
+      readDeepInfraApiKey: () => config.readDeepInfraApiKey?.(),
     }).await()
     await this.context.plugin(EdgeSettings, { storage }).await()
     await DurableObjectStorageBackend.migrateWorkspaceKeys(storage)
@@ -433,7 +435,7 @@ export class EdgeSessionStore {
     }, 'dsh-edge: storage backend')
     await this.context.plugin(StorageDomain, { backend: 'durable-object' }).await()
     registerClientSettings(this.context)
-    await this.context.plugin(LlmRuntime).await()
+    await this.context.plugin(EdgeLlmRuntime).await()
     try {
       const doUploadIndex = new DurableObjectUploadIndex(storage)
       ;(this.context as never as Record<string, unknown>)['edgeFileStore'] = new DeepSeekFileStore({ index: doUploadIndex as never })

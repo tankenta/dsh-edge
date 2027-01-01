@@ -18,6 +18,7 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import WebRuntime from '@deepseek-ai/dsh-web'
 import * as DeepSeekWebApi from '@deepseek-ai/dsh-web-deepseek-api'
 import * as DeepSeekWebSearch from '@deepseek-ai/dsh-web-search-deepseek'
+import { requireDeepInfraEndpoint } from './edge-credentials.ts'
 import { commitVolatile, requireProviderBaseURL } from './edge-llm-settings.ts'
 import { edgeSettings } from './edge-settings.ts'
 
@@ -113,7 +114,11 @@ export async function mountDeepSeekWebSearch(
 ): Promise<Fiber> {
   const scope = edgeSettings(ctx).register(WEB_SEARCH_SETTINGS_NAMESPACE, DeepSeekWebSearch.Config, {
     base: { baseURL } as never,
-    validate: value => { validateBaseURL((value as { baseURL: string }).baseURL) },
+    validate: value => {
+      const { apiKeyEnv, baseURL } = value as { apiKeyEnv?: unknown, baseURL: string }
+      validateBaseURL(baseURL)
+      requireDeepInfraEndpoint(apiKeyEnv, baseURL)
+    },
     // An endpoint the 0.18 card saved may fail today's check; it must not stop the runtime.
     discardInvalidSection: true,
   })
@@ -164,6 +169,7 @@ export function requireWebApiSection(value: { baseURL: string, apiKey?: unknown,
   if (value.apiKeyEnv !== DEEPSEEK_API_KEY_NAME && RESERVED_WEB_CREDENTIAL_NAME.test(value.apiKeyEnv)) {
     throw new Error(`The Search and Fetch APIs may not use the credential "${value.apiKeyEnv}", which belongs to another Edge feature; use ${DEEPSEEK_API_KEY_NAME} or a key name of its own.`)
   }
+  requireDeepInfraEndpoint(value.apiKeyEnv, value.baseURL)
   return value.baseURL.replace(/\/+$/u, '')
 }
 

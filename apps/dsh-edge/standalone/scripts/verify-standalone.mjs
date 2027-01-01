@@ -108,6 +108,10 @@ for (const mode of ['direct', 'isolated']) {
   await access(path)
   if ((await stat(path)).size === 0) throw new Error(`Standalone ${mode} Worker is empty.`)
   const worker = await readFile(path, 'utf8')
+  // V8 keeps the whole bundle at two bytes per character if one does not fit in Latin-1.
+  if (/[^\0-\x7f]/u.test(worker)) {
+    throw new Error(`The ${mode} Worker artifact must be ASCII.`)
+  }
   if (!worker.includes(`dsh-edge@${edgePackage.version}/${mode}`)) {
     throw new Error(`Standalone ${mode} Worker has the wrong deployment identity.`)
   }

@@ -3053,7 +3053,9 @@ try {
   assert.match(toolResultText(listed), new RegExp(`${childId} \\[(inactive|running)\\] — Background fixture`, 'u'))
   // After a restart the parent and the child resume cold, and a message resumes the child.
   await worker.stop()
-  worker = await startWorker()
+  // The braces are the owner's text, not a prompt variable.
+  const personality = 'Your name is Fixture {{character}}.'
+  worker = await startWorker({ DSH_EDGE_PERSONALITY: personality })
   // A session no agent has loaded yet lists its cached projections (#313).
   const coldParent = (await rpc('session.list', {})).body.result.value.items.find(item => item.sessionId === bgParent)
   assert.equal(coldParent.projections.kind, 'cached', JSON.stringify(coldParent.projections))
@@ -3069,6 +3071,10 @@ try {
   const analysisRequest = mock.requests.find(body => JSON.stringify(body.messages?.[0] ?? '').includes('background child writes three'))
   assert.match(wireText(analysisRequest), /<recent-exchanges>.*start a background subagent/u)
   assert.doesNotMatch(wireText(childRequest), /start a background subagent/u)
+  // The personality reaches the conversation that was already open, but no subagent.
+  assert.ok(wireText(mock.requests.find(body => wireText(body).includes('analyze with a subagent') && body.tools?.length > 0)).includes(personality))
+  assert.ok(!wireText(analysisRequest).includes(personality))
+  assert.match(wireText(analysisRequest), /You run on the dsh-edge software/u)
   const toolNames = body => body.tools.map(tool => tool.name ?? tool.function?.name)
   assert.ok(toolNames(analysisRequest).includes('memory_search'), JSON.stringify(toolNames(analysisRequest)))
   for (const tool of ['bash', 'memory_search', 'conversation_read', 'subagent']) assert.ok(!toolNames(childRequest).includes(tool), tool)

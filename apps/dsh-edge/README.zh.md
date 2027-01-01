@@ -65,6 +65,7 @@ Edge 用 Durable Object alarm 替代上游仅在活跃 Agent 中存在的 timer�
 - **压缩**在 120,000 token 时开始（窗口小于 150,000 的模型为窗口的 80%），并逐字保留最近约 20,000 token。摘要列出对话各部分谈了什么，以及仍然有效的决定；旧条目只复制，不再次摘要。
 - **会话切换。**上游会话在压缩后仍把完整日志留在内存中。因此 turn 结束后，Edge 会在一个新会话中继续该对话，其中只有系统提示、摘要和最近的 turn，并关闭旧会话。对话的 id、历史和事件顺序保持不变，排队输入和提醒随之迁移。Web 客户端始终以对话的 id 访问：`edge-conversation-remote.ts` 将其请求指向当前会话，并对返回内容重新编号；切换时，已打开的历史流会结束，由客户端重新打开。对话有子 agent 打开时不切换。
 - **记忆**（`edge-memory.ts`）在 Durable Object SQLite 中分三层：原始消息、模型用 `memory_save` 保存的卡片，以及每个请求都包含的置顶卡片摘要。`memory_search` 和 `conversation_read` 访问前两层。记忆由所有对话共享；压缩摘要中的事实只来自该对话。
+- **个性**（`edge-personality.ts`）：可选变量 `DSH_EDGE_PERSONALITY` 说明 agent 是谁，即名字、性格和说话方式。它位于系统提示的开头，因此每个请求都会逐字包含它，压缩也不会改动它。新文本从现有对话的下一个请求起生效。子 agent 不会收到它。agent 不能修改它。
 - **只保留一个打开的 agent。**一个 turn 会关闭其他会话中既未使用、也不在等待子 agent 的 agent，以免其日志占用内存。
 
 会话切换后的已知限制：会话日志与 Markdown 导出只包含该对话的第一个会话，切换之后的回复无法评分。输入框下方的 turn 与 token 合计以及 turn 导航条会从最近的 turn 重新开始；历史本身保持完整。`memory_search` 扫描原始消息时没有索引。
@@ -255,6 +256,7 @@ Cloudflare static assets -> upstream Web shell + client plugin graph
 | `DEEPSEEK_BASE_URL` | Anthropic-compatible Messages endpoint。默认为 `https://api.deepseek.com/anthropic`。DeepSeek 以前的 OpenAI-compatible 根地址（`https://api.deepseek.com`、`/v1` 或 `/beta`），无论设在这里还是保存为 Models 页的 Base URL，启动时都会改成该默认值；其他地址返回 404 时，保留原报错并补充提示：该地址可能不支持 Messages API，以及在哪里修改。必须是不含 URL userinfo 的 HTTP(S) URL。Browser 投影会省略可能携带 gateway credential 的 query 与 fragment。 |
 | `DEEPSEEK_SEARCH_BASE_URL` | Native Web Search 的 Anthropic-compatible Messages endpoint。默认为 `https://api.deepseek.com/anthropic/v1`；必须是不含 userinfo、query 与 fragment 的 HTTP(S) URL。Search 不跟随 redirect。 |
 | `PARALLEL_API_KEY` | 可选的 Worker secret。设置后由 [Parallel](https://docs.parallel.ai/search/modes) 代替 DeepSeek 提供网页搜索，见上文。 |
+| `DSH_EDGE_PERSONALITY` | 可选文本，说明主 agent 是谁，见[一个长期对话](#一个长期对话)。空白表示不设置。每个请求都包含它，请保持简短。Cloudflare 限制单个变量为 5 KB；包装本 Worker 的入口可以通过 `env` 传入更长的文本。 |
 | `DEEPSEEK_MODEL` | 已校验的部署默认模型；默认 `deepseek-flash`（DeepSeek-V4.1-Flash，支持图片输入）。每个 session 可选择其他上游 catalog 条目。与上游一致，在任一 session 中最近一次选择的模型会成为新 session 的起始模型，因此该值只在所有者第一次选择模型之前生效。 |
 | `DEEPSEEK_REASONING_EFFORT` | `off`、`low`、`high` 或 `max`；默认 `high`。 |
 | `DEEPSEEK_MAX_OUTPUT_TOKENS` | 可选正安全整数，用于覆盖默认的 256,000-token chat 上限。 |

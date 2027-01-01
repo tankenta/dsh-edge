@@ -40,11 +40,12 @@ export const EDGE_DELEGATION_GUIDANCE = 'Start independent delegations with `sub
   + 'writes only in its own folder, `/workspace/subagents/<its id>`, so look there for any file it mentions. If a result is '
   + 'missing or cut short, ask that subagent again with `send_message` and end your turn.'
 
-/** The persona prefix for a deployment whose bash layer runs on `shell`. */
-export function edgeSystemPrompt(shell: EdgeRuntimeProviderDescriptor['shell']): string {
+/** The persona prefix for a deployment whose bash layer runs on `shell`. With a personality, that text names the agent instead. */
+export function edgeSystemPrompt(shell: EdgeRuntimeProviderDescriptor['shell'], hasPersonality = false): string {
   // {{model}} as in upstream's presets: with other providers the model must
   // know which model it is, and a model switch already starts a new cache.
-  return 'You are dsh-edge, a coding agent powered by the {{model}} model, running in a Cloudflare Worker. '
+  return (hasPersonality ? 'You run on the dsh-edge software in a Cloudflare Worker, powered by the {{model}} model. '
+    : 'You are dsh-edge, a coding agent powered by the {{model}} model, running in a Cloudflare Worker. ')
     + (shell === 'linux-container' ? CONTAINER_SHELL : LIGHT_SHELL)
     + '\n\n' + EDGE_SYSTEM_PROMPT_TOOLS
 }

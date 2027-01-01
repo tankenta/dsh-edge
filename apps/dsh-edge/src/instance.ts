@@ -6,6 +6,7 @@ import { nextSpillSweep } from './edge-spill-store.ts'
 import { reclaimUnreferencedBlobs } from './edge-vfs-reclaim.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { EdgeMcpServerConfig } from './edge-mcp-manager.ts'
+import { resolveEdgePersonality } from './edge-personality.ts'
 
 import {
   getWorkspace,
@@ -258,6 +259,7 @@ export interface EdgeEnv {
   PARALLEL_API_KEY?: string
   DSH_EDGE_DEFAULT_COMMAND_TIMEOUT_MS?: string
   DSH_EDGE_MAX_COMMAND_TIMEOUT_MS?: string
+  DSH_EDGE_PERSONALITY?: string
 }
 
 // Every build carries the Container mixin; it touches `ctx.container` only
@@ -385,6 +387,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
         ? { workerLoader: this.env.LOADER as unknown as WorkflowLoader }
         : {},
       shell: resolveEdgeRuntimeShell(this.env),
+      personality: resolveEdgePersonality(this.env.DSH_EDGE_PERSONALITY),
       commandTimeoutPolicy: resolveEdgeCommandTimeoutPolicy(
         this.env.DSH_EDGE_DEFAULT_COMMAND_TIMEOUT_MS,
         this.env.DSH_EDGE_MAX_COMMAND_TIMEOUT_MS,

@@ -15,6 +15,7 @@ import {
 } from './workspace.ts'
 import { DSH_EDGE_UPSTREAM_VERSION, DSH_EDGE_VERSION } from './release.ts'
 import type { EdgeAttachmentStorage } from './edge-attachment-store.ts'
+import { resolveEdgePersonality } from './edge-personality.ts'
 import { resolveEdgeRuntimeShell, type EdgeRuntimeProviderDescriptor } from './runtime-provider.ts'
 
 declare const __DSH_EDGE_DEPLOYMENT_ID__: string | undefined
@@ -37,6 +38,7 @@ export interface EdgeDeploymentConfigSource {
   PARALLEL_API_KEY?: string
   DSH_EDGE_DEFAULT_COMMAND_TIMEOUT_MS?: string
   DSH_EDGE_MAX_COMMAND_TIMEOUT_MS?: string
+  DSH_EDGE_PERSONALITY?: string
 }
 
 /** Validated deployment choices consumed by one Edge turn. */
@@ -65,6 +67,7 @@ export interface EdgeDeploymentProfile {
   search: EdgeSearchDeployment
   streamIdleTimeoutMs: number
   commandTimeoutPolicy: EdgeCommandTimeoutPolicy
+  personality?: string
 }
 
 /** Identify the exact Worker artifact that answered a readiness request. */
@@ -115,7 +118,9 @@ export function resolveEdgeDeploymentProfile(
   source: EdgeDeploymentConfigSource,
   attachmentStorage?: EdgeAttachmentStorage,
 ): EdgeDeploymentProfile {
+  const personality = resolveEdgePersonality(source.DSH_EDGE_PERSONALITY)
   return {
+    ...personality === undefined ? {} : { personality },
     shell: resolveEdgeRuntimeShell(source),
     storage: 'durable-object-sqlite-vfs',
     attachmentStorage: attachmentStorage ?? (source.DSH_EDGE_ATTACHMENTS === undefined

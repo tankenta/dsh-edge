@@ -110,6 +110,7 @@ import * as EdgeJobsPlugin from './edge-jobs.ts'
 import { SubagentRoles } from './edge-subagent-roles.ts'
 import * as EdgeSubagentScope from './edge-subagent-scope.ts'
 import * as EdgeMemory from './edge-memory.ts'
+import * as EdgePersonality from './edge-personality.ts'
 import * as EdgeAnalysisSubagent from './edge-analysis-subagent.ts'
 import * as TimeContext from '@deepseek-ai/dsh-time-context'
 import * as ToolSchedule from '@deepseek-ai/dsh-tool-schedule'
@@ -202,6 +203,8 @@ interface EdgeSessionStoreConfig {
   workerLoader?: WorkflowLoader
   /** The public identity of the shell serving the bash layer. */
   shell: EdgeRuntimeProviderDescriptor['shell']
+  /** Who the main agent is, in the owner's words. */
+  personality?: string | undefined
   /** The deployment's bash timeouts: the ceiling is stated to the model, the default seeds the Shell card. */
   commandTimeoutPolicy: EdgeCommandTimeoutPolicy
   /** Run one bounded Computer workspace operation outside a turn (`@file` completion, directory browsing). */
@@ -489,9 +492,10 @@ export class EdgeSessionStore {
     }).await()
     await this.context.plugin(SystemPrompt, {
       includeHarnessIdentity: false,
-      personaPrefix: edgeSystemPrompt(config.shell),
+      personaPrefix: edgeSystemPrompt(config.shell, config.personality !== undefined),
       personaSuffix: EDGE_PERSONA_SUFFIX,
     }).await()
+    if (config.personality !== undefined) await this.context.plugin(EdgePersonality, { personality: config.personality }).await()
     this.context.systemPrompt.section({
       name: 'tool:bash',
       order: this.context.systemPrompt.getSectionOrder('TOOL_BASH'),

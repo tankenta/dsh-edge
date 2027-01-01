@@ -105,6 +105,8 @@ import RemoteAccess from '@deepseek-ai/dsh-api-remote-access'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import * as ToolWorkingDirectory from '@deepseek-ai/dsh-tool-working-directory'
 import { buildHandoverSeed, EdgeConversations, firstOwn } from './edge-conversation.ts'
+import { SubagentRoles } from './edge-subagent-roles.ts'
+import * as EdgeMemory from './edge-memory.ts'
 import * as TimeContext from '@deepseek-ai/dsh-time-context'
 import * as ToolSchedule from '@deepseek-ai/dsh-tool-schedule'
 import type { PeerScope } from '@deepseek-ai/dsh-typert-protocol'
@@ -969,6 +971,8 @@ export class EdgeSessionStore {
     // model reads reminders against. Subagents are refused by the tools.
     await this.context.plugin(TimeContext).await()
     await this.context.plugin(ToolSchedule).await()
+    const roles = new SubagentRoles(storage)
+    await this.context.plugin(EdgeMemory, { storage, roles }).await()
     this.conversations = new EdgeConversations(storage)
     this.context.on('session/event', (session, event) => {
       if (event.type === 'compaction/end' && event.data.error === undefined) this.compacted.add(session.id)

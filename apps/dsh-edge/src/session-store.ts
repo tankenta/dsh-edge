@@ -109,6 +109,7 @@ import * as EdgeJobsPlugin from './edge-jobs.ts'
 import { SubagentRoles } from './edge-subagent-roles.ts'
 import * as EdgeSubagentScope from './edge-subagent-scope.ts'
 import * as EdgeMemory from './edge-memory.ts'
+import * as EdgeAnalysisSubagent from './edge-analysis-subagent.ts'
 import * as TimeContext from '@deepseek-ai/dsh-time-context'
 import * as ToolSchedule from '@deepseek-ai/dsh-tool-schedule'
 import type { PeerScope } from '@deepseek-ai/dsh-typert-protocol'
@@ -965,6 +966,7 @@ export class EdgeSessionStore {
     const roles = new SubagentRoles(storage)
     await this.context.plugin(EdgeMemory, { storage, roles }).await()
     await this.context.plugin(EdgeSubagentScope, { roles }).await()
+    await this.context.plugin(EdgeAnalysisSubagent, { storage, roles }).await()
     this.conversations = new EdgeConversations(storage)
     this.jobs = new EdgeJobs(storage, this.conversations)
     await this.context.plugin(EdgeJobsPlugin, { storage, jobs: this.jobs, wake: () => { config.onJobsChanged?.() } }).await()

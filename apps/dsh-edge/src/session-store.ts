@@ -128,6 +128,7 @@ import * as EdgeWorkspaceSkills from './edge-workspace-skills.ts'
 import type { EdgeRuntimeProviderDescriptor } from './runtime-provider.ts'
 import {
   EDGE_CONTAINER_WEB_GUIDANCE,
+  EDGE_DELEGATION_GUIDANCE,
   EDGE_PERSONA_SUFFIX,
   EDGE_PLAN_MODE_SECTION,
   edgeBashGuidance,
@@ -922,6 +923,12 @@ export class EdgeSessionStore {
         modelSelection: true,
         modelDiscovery: true,
       }).await()
+      // The section is empty for an agent that cannot delegate.
+      this.context.on('system-prompt/assemble', async (_assembly, _context, next) => {
+        const assembly = await next()
+        return { ...assembly, sections: assembly.sections.map(section =>
+          section.name === 'tool:subagent' && section.text !== '' ? { ...section, text: EDGE_DELEGATION_GUIDANCE } : section) }
+      })
       // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
       const ToolSubagentControl = await import(
         '@deepseek-ai/dsh-tool-subagent-control' as string

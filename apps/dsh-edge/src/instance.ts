@@ -937,7 +937,9 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
             claimed.turn.cancelRequested = true
             this.sessions.stopAgentWork(claimed.handle.agent)
           }, Math.max(1, claim.deadline - Date.now()))
-          await this.runClaimedTurn({ claimed, commandTimeoutPolicy, mode: 'queue',
+          // A subagent's result starts a turn outside the slot; a user's message joins it instead of waiting for its end.
+          const joins = claimed.handle.agent.status === 'running' && input.message.source.kind === 'user'
+          await this.runClaimedTurn({ claimed, commandTimeoutPolicy, mode: joins ? 'steer' : 'queue',
             message: input.message, content: input.message.content,
             publish: event => {
               for (const observer of this.mainStreams.get(input.seq) ?? []) observer.publish(event)

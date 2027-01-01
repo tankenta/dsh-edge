@@ -19,4 +19,26 @@ describe('observed Remote run controls', () => {
     dispose()
     expect(remote.cancel).toBe(ordinary)
   })
+
+  it('queues a steered message whose run has ended, and reports other failures', async () => {
+    const queued = vi.fn(async () => ({ ok: true }))
+    const remote = {} as Record<string, (...args: any[]) => any>
+    Object.defineProperty(remote, 'prompt', { configurable: true, get: () => queued })
+    const answers = [
+      new Response('{}', { status: 409 }),
+      Response.json({ result: { ok: false, error: { code: 'session/agent-busy' } } }),
+      Response.json({ result: { ok: true, value: { accepted: true } } }),
+      new Response('{}', { status: 500 }),
+    ]
+    installRunGuards(remote, async () => answers.shift()!)
+    const steer = { sessionId: 's', mode: 'steer', requestId: 'r', content: [] }
+    for (const calls of [1, 2]) {
+      expect(await remote.prompt!(steer)).toEqual({ ok: true })
+      expect(queued).toHaveBeenCalledTimes(calls)
+      expect(queued).toHaveBeenLastCalledWith({ ...steer, mode: 'queue' }, undefined)
+    }
+    expect(await remote.prompt!(steer)).toEqual({ ok: true, value: { accepted: true } })
+    expect(await remote.prompt!(steer)).toMatchObject({ ok: false })
+    expect(queued).toHaveBeenCalledTimes(2)
+  })
 })

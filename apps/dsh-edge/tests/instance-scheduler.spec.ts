@@ -38,7 +38,7 @@ it('drains healthy inputs on repeated alarms despite reminder preparation failur
     ctx: { storage: { sql: { exec: () => ({ toArray: () => [{ session_id: 'broken', due: 0 }] }) } } },
     mainQueue: { current: () => undefined, claim, finish },
     scheduleMainWake: vi.fn().mockResolvedValue(undefined),
-    claimTurn: vi.fn().mockResolvedValue({ turn: {}, handle: {} }),
+    claimTurn: vi.fn().mockResolvedValue({ turn: {}, handle: { agent: { status: 'idle' } } }),
     runClaimedTurn: run, publishSessionQueue: vi.fn(),
   }) as unknown as { driveMain(fromAlarm: boolean): Promise<void>; mainDriving: boolean }
   try {
@@ -119,7 +119,7 @@ it('batches alarm work with both count and wall-time admission limits', async ()
     activeTurns: new Map(), mainStreams: new Map(), liveQueues: new Map(),
     mainQueue: { current: () => undefined, claim: () => ({ input: { seq: ++sequence, sessionId: 'healthy', message: { content: [] } }, epoch: 1, deadline: Date.now() + 60_000 }), finish },
     scheduleMainWake: vi.fn().mockResolvedValue(undefined),
-    claimTurn: vi.fn().mockResolvedValue({ turn: {}, handle: {} }),
+    claimTurn: vi.fn().mockResolvedValue({ turn: {}, handle: { agent: { status: 'idle' } } }),
     runClaimedTurn: run, publishSessionQueue: vi.fn(),
   }) as unknown as { driveMain(fromAlarm: boolean): Promise<void> }
   try {

@@ -24,7 +24,19 @@ const CONTAINER_SHELL = 'Commands start in just-bash, a fast lightweight shell f
 const EDGE_SYSTEM_PROMPT_TOOLS = 'MCP tools: External tool servers may be connected via MCP. '
   + 'If tools are listed directly, call them by their full mcp__<serverName>__<toolName> name. '
   + 'If mcp_search and mcp_call are available, always discover tools with mcp_search first, then invoke with mcp_call using the exact toolName from search results.\n\n'
+  + 'Messages during your work: The user can write while you are still working. Answer such a message first, as text '
+  + 'in the same reply as your next tool call so that the work goes on, unless the message changes or stops the work.\n\n'
   + 'Reminders: Use schedule tools for durable reminders that survive session restarts.'
+
+/**
+ * Replaces upstream's delegation guidance, which tells the model to "continue useful work while they run". Here that
+ * kept the main agent researching what it had just delegated, and the user waiting for an answer.
+ */
+export const EDGE_DELEGATION_GUIDANCE = 'Start independent delegations with `subagent` or `subagent_analyze` together in one '
+  + 'assistant message. Then tell the user in one short sentence what is running and end your turn, so that they can talk to '
+  + 'you meanwhile; each result starts a new turn. Do not do, check, or repeat delegated work yourself, and do not sleep or '
+  + 'poll. Continue only with a different task the user asked for. If a result arrives while you still need others, end your '
+  + 'turn again and give the full answer once they are in.'
 
 /** The persona prefix for a deployment whose bash layer runs on `shell`. */
 export function edgeSystemPrompt(shell: EdgeRuntimeProviderDescriptor['shell']): string {

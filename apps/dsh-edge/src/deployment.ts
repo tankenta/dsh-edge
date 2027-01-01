@@ -8,7 +8,7 @@ import {
   resolveEdgeReasoningEffort,
   resolveEdgeStreamIdleTimeoutMs,
 } from './deepseek.ts'
-import { resolveEdgeSearchBaseURL } from './web-search.ts'
+import { resolveEdgeSearchBaseURL, resolveEdgeSearchDeployment, type EdgeSearchDeployment } from './web-search.ts'
 import {
   resolveEdgeCommandTimeoutPolicy,
   type EdgeCommandTimeoutPolicy,
@@ -34,6 +34,7 @@ export interface EdgeDeploymentConfigSource {
   DEEPSEEK_REASONING_EFFORT?: string
   DEEPSEEK_SEARCH_BASE_URL?: string
   DEEPSEEK_STREAM_IDLE_TIMEOUT_MS?: string
+  PARALLEL_API_KEY?: string
   DSH_EDGE_DEFAULT_COMMAND_TIMEOUT_MS?: string
   DSH_EDGE_MAX_COMMAND_TIMEOUT_MS?: string
 }
@@ -61,7 +62,7 @@ export interface EdgeDeploymentProfile {
   maxTokens: number
   model: string
   reasoningEffort: EdgeReasoningEffort
-  searchBaseURL: string
+  search: EdgeSearchDeployment
   streamIdleTimeoutMs: number
   commandTimeoutPolicy: EdgeCommandTimeoutPolicy
 }
@@ -126,7 +127,7 @@ export function resolveEdgeDeploymentProfile(
     maxTokens: resolveEdgeMaxOutputTokens(source.DEEPSEEK_MAX_OUTPUT_TOKENS),
     model: resolveEdgeModel(source.DEEPSEEK_MODEL),
     reasoningEffort: resolveEdgeReasoningEffort(source.DEEPSEEK_REASONING_EFFORT),
-    searchBaseURL: resolveEdgeSearchBaseURL(source.DEEPSEEK_SEARCH_BASE_URL),
+    search: resolveEdgeSearchDeployment(source),
     streamIdleTimeoutMs: resolveEdgeStreamIdleTimeoutMs(
       source.DEEPSEEK_STREAM_IDLE_TIMEOUT_MS,
     ),

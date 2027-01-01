@@ -134,17 +134,23 @@ export async function mountDeepSeekWebSearch(
   return fiber
 }
 
-/** Search and fetch providers the Edge mounts, by the ids the `web` selection takes. */
-export interface WebProviderIds {
+/** The provider ids a `web` selection may take. */
+export interface WebProviderChoices {
+  readonly search: readonly string[]
+  readonly fetch: readonly string[]
+}
+
+/** DeepSeek's search providers and the fetch providers the Edge mounts, by the ids the `web` selection takes. */
+export interface WebProviderIds extends WebProviderChoices {
   readonly search: readonly [messages: string, api: string]
   readonly fetch: readonly [http: string, api: string]
 }
 
 /**
- * Refuse a selection of a provider the Edge does not mount, so a saved value
+ * Refuse a selection of a provider the deployment does not offer, so a saved value
  * can never leave search or fetch without a provider.
  */
-export function requireWebSelection(value: { searchProvider?: unknown, fetchProvider?: unknown }, providers: WebProviderIds): void {
+export function requireWebSelection(value: { searchProvider?: unknown, fetchProvider?: unknown }, providers: WebProviderChoices): void {
   if (typeof value.searchProvider === 'string' && !providers.search.includes(value.searchProvider)) {
     throw new Error(`Web search can use ${providers.search.join(' or ')}, not "${value.searchProvider}".`)
   }
@@ -181,7 +187,7 @@ export function requireWebApiSection(value: { baseURL: string, apiKey?: unknown,
 export async function mountWebSelection(
   ctx: Context,
   base: { searchProvider: string, fetchProvider: string },
-  providers: WebProviderIds,
+  providers: WebProviderChoices,
 ): Promise<Fiber> {
   const scope = edgeSettings(ctx).register(WEB_SETTINGS_NAMESPACE, WebRuntime.Config, {
     base: base as never,

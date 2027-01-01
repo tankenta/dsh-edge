@@ -136,7 +136,7 @@ function runtime(
       maxTokens: 4_096,
       model: 'deepseek-test',
       reasoningEffort: 'low',
-      searchBaseURL: 'https://api.deepseek.test/anthropic/v1',
+      search: { provider: 'deepseek-official', baseURL: 'https://api.deepseek.test/anthropic/v1', credentialRef: 'DEEPSEEK_API_KEY' },
       streamIdleTimeoutMs: 30_000,
       commandTimeoutPolicy: {
         defaultTimeoutMs: 10_000,

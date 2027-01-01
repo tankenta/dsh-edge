@@ -174,7 +174,7 @@ import { installEdgeRuntimeSettings, type EdgeRuntimeSettings } from './runtime-
 import { installEdgeToolSettings, type EdgeToolSettings, type EdgeToolSettingsHandle } from './edge-tool-settings.ts'
 import { installEdgeShellSettings, type EdgeShellSettings } from './edge-shell-settings.ts'
 import type { EdgeCommandTimeoutPolicy } from './workspace.ts'
-import { installEdgeWebSearch } from './web-search.ts'
+import { installEdgeWebSearch, type EdgeSearchSource } from './web-search.ts'
 import { mountAgentLoop, mountSubagentModelSelection, mountSubagentRuntime } from './edge-plugin-settings.ts'
 import { DurableEventDeliveryQueue, ImmediateFlushLimiter } from './durable-event-delivery.ts'
 
@@ -186,7 +186,8 @@ const MAX_FORK_EVENTS = 8_192
 interface EdgeSessionStoreConfig {
   readDeepSeekApiKey(): string | undefined
   readDeepInfraApiKey?(): string | undefined
-  searchBaseURL?: string
+  /** The Worker variables that decide which provider serves web search. */
+  search?: EdgeSearchSource
   attachmentStorage: EdgeAttachmentStorage
   attachmentBucket?: R2Bucket
   images?: unknown
@@ -850,7 +851,7 @@ export class EdgeSessionStore {
     await this.context.plugin(CommandGoal).await()
     // Upstream estimates 4 bytes per token (50,000 bytes became 12,500 tokens); keep the Edge's 32 KiB budget.
     await this.context.plugin(SpillPolicy, { maxInlineTokens: 8_192 }).await()
-    await installEdgeWebSearch(this.context, config.searchBaseURL)
+    await installEdgeWebSearch(this.context, config.search)
     // The agent loop's parallel tool-call cap is editable on its settings card.
     await mountAgentLoop(this.context)
     installShortToolPool(this.context)

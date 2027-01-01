@@ -103,7 +103,8 @@ import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import * as ToolWorkingDirectory from '@deepseek-ai/dsh-tool-working-directory'
 import { EdgeTokenMeter, EdgeToolResultPruner } from './edge-token-meter.ts'
 import { createEdgeCompaction, EDGE_COMPACTION_SETTINGS } from './edge-compaction.ts'
-import { buildHandoverSeed, EdgeConversations, firstOwn } from './edge-conversation.ts'
+import { ConversationRemote } from './edge-conversation-remote.ts'
+import { buildHandoverSeed, countMessages, EdgeConversations, toLocal } from './edge-conversation.ts'
 import { EdgeJobs } from './edge-jobs.ts'
 import * as EdgeJobsPlugin from './edge-jobs.ts'
 import { SubagentRoles } from './edge-subagent-roles.ts'
@@ -1153,10 +1154,12 @@ export class EdgeSessionStore {
     }
   }
 
+  /** The live projections of a conversation, numbered as the conversation shows them. */
   projectionSnapshot(sessionId: SessionId): { asOfSeq: number; values: Record<string, unknown> } | undefined {
-    const agent = this.context.agents.get(sessionId)
+    const agent = this.context.agents.get(this.conversations?.latest(sessionId) ?? sessionId)
     if (agent === undefined) return undefined
-    return this.context.sessionProjections.snapshot(agent.session, this.context.sessionProjections.summaryKeys())
+    const snapshot = this.context.sessionProjections.snapshot(agent.session, this.context.sessionProjections.summaryKeys())
+    return { ...snapshot, asOfSeq: this.conversations?.toLogical(this.conversations.linkOf(agent.session.id), snapshot.asOfSeq) ?? snapshot.asOfSeq }
   }
 
   /** Tell the Web clients that reminders were delivered (the alarm's dispatch writes the task set directly). */
@@ -2076,8 +2079,20 @@ export class EdgeSessionStore {
       throw new EdgeSessionStoreError('INVALID_DATA', 'Edge persistence backend is unavailable.')
     }
     const all = collectApiSessions(sessions, persistence)
-    // A later session is part of its conversation, not a list entry.
-    return this.conversations === undefined ? all : all.filter(session => this.conversations!.linkOf(session.id).n === 0)
+    const conversations = this.conversations
+    if (conversations === undefined) return all
+    // A later session is part of its conversation, not a list entry; the entry shows the live session's state.
+    const later = conversations.later()
+    const live = new Map(later.map(link => [link.conversation, link]))
+    const hidden = new Set([...later.map(link => link.session), ...conversations.opening])
+    const byId = new Map(all.map(session => [String(session.id), session]))
+    return all.flatMap(session => {
+      if (hidden.has(session.id)) return []
+      const link = live.get(session.id)
+      const current = link === undefined ? undefined : byId.get(link.session)
+      return link === undefined || current === undefined ? [session]
+        : [{ ...current, id: session.id, createdAt: session.createdAt, lastSeq: conversations.toLogical(link, current.lastSeq) }]
+    }).sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id))
   }
 
   /** Read one upstream API summary without scanning the workspace registry. */
@@ -2206,20 +2221,34 @@ export class EdgeSessionStore {
     throw new EdgeSessionStoreError('NOT_FOUND', 'Session not found.')
   }
 
-  /** Page through a conversation's sessions as one history, newest first. */
+  /**
+   * Page back through a conversation's sessions as one history. A page that reaches the start of a session
+   * continues in the one before it, so a conversation that has just switched still opens with its recent messages.
+   * Each step is one bounded read of a single session, and the walk stops once the page has enough messages.
+   */
   async readConversationPage(id: SessionId, beforeSeq: number | undefined, maxMessages: number): Promise<EdgeSessionHistoryPage> {
     const conversations = this.conversations!
-    const chain = conversations.chain(id)
-    for (const link of chain.toReversed()) {
-      if (beforeSeq !== undefined && link.n > 0 && beforeSeq <= link.base) continue
-      const before = beforeSeq === undefined ? undefined : beforeSeq - link.base + firstOwn(link)
-      const page = await this.readHistoryPage(link.session as SessionId, before, maxMessages)
-      const events = page.events.flatMap(event => conversations.visible(link, event) ?? [])
-      // A new session that has said nothing yet shows the previous one's end.
-      if (events.length === 0 && link.n > 0) continue
-      return { summary: page.summary, events, hasMore: page.hasMore || link.n > 0 }
+    let before = beforeSeq ?? Infinity
+    let wanted = maxMessages
+    let summary: EdgeApiSessionSummary | undefined
+    const pages: SessionEvent[][] = []
+    const result = (hasMore: boolean): EdgeSessionHistoryPage => ({ summary: summary!, events: pages.toReversed().flat(), hasMore })
+    for (const link of conversations.chain(id).toReversed()) {
+      if (link.n > 0 && before <= link.base) continue
+      for (let more = true; more;) {
+        const upper = Math.min(before, link.end ?? Infinity)
+        const page = await this.readHistoryPage(link.session as SessionId, upper === Infinity ? undefined : toLocal(link, upper), wanted)
+        summary ??= page.summary
+        const events = page.events.flatMap(event => conversations.visible(link, event) ?? [])
+        pages.push(events)
+        wanted -= countMessages(events)
+        // Inherited copies mark the start of the session's own events.
+        more = page.hasMore && events.length > 0 && events.length === page.events.length
+        before = more ? events[0]!.seq : link.base
+        if (wanted <= 0) return result(more || link.n > 0)
+      }
     }
-    throw new EdgeSessionStoreError('NOT_FOUND', 'Session not found.')
+    return result(false)
   }
 
   /** After a compaction, continue in a short new session and close the long one. */
@@ -2236,6 +2265,8 @@ export class EdgeSessionStore {
     const built = buildHandoverSeed(session.snapshotEvents(), session.surface.nodes)
     if (built === undefined) return undefined
     const next = SessionId(`session-${crypto.randomUUID()}`)
+    // Hidden until the switch commits; after a failure it stays hidden, as it is part of no conversation.
+    this.conversations!.opening.add(next)
     const handle = await agents.create({
       sessionId: next,
       seed: built.seed,
@@ -2245,6 +2276,7 @@ export class EdgeSessionStore {
     })
     await sessions.flush(handle.agent.session)
     this.conversations!.advance(id, next, built.map, session.seq)
+    this.conversations!.opening.delete(next)
     this.residentAgents.set(next, handle)
     await this.disposeResidentAgent(id)
     return next
@@ -2279,6 +2311,33 @@ export class EdgeSessionStore {
     await this.waitForInitialization()
     return this.conversations!.latest(id)
   }
+  /** Shows conversations that span several sessions to the Web client as one session each. */
+  conversationRemote(): ConversationRemote {
+    return this.remote ??= new ConversationRemote(this.conversations!, {
+      page: (id, beforeSeq, maxMessages) => this.readConversationPage(id, beforeSeq, maxMessages),
+      parentSession: child => this.parentSession(child),
+    })
+  }
+  private remote: ConversationRemote | undefined
+
+  /** An event position in this session as its conversation numbers it. */
+  conversationSeq(id: SessionId, seq: number): number { return this.conversations!.toLogical(this.conversations!.linkOf(id), seq) }
+
+  /** The session holding a position of the conversation, or the live one when none is given. */
+  async sessionAt(id: SessionId, seq: number | undefined): Promise<{ sessionId: SessionId; seq: number | undefined }> {
+    if (seq === undefined) return { sessionId: await this.currentSession(id), seq }
+    await this.waitForInitialization()
+    const found = this.conversations!.locate(id, seq)
+    return { sessionId: found.link.session as SessionId, seq: found.seq }
+  }
+
+  /** The parent a stored subagent names, which may be a closed session of its conversation. */
+  async parentSession(child: SessionId): Promise<SessionId | undefined> {
+    const { sessions, persistence } = await this.services()
+    const header = sessions.get(child)?.header ?? (persistence instanceof DurableObjectSessionPersistence ? persistence.readSessionHeader(child) : undefined)
+    return header?.parentSession
+  }
+
   /** Sessions compacted since the last switch; the next idle moment moves them to a new session. */
   private readonly compacted = new Set<SessionId>()
 

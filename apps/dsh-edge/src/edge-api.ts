@@ -307,7 +307,8 @@ export function createEdgeApi(runtime: EdgeApiRuntime) {
       },
 
       async selectModel(request: RpcRequest<SessionSelectModelPayload>) {
-        const { sessionId, provider, model, reasoningEffort } = request.payload
+        const { provider, model, reasoningEffort } = request.payload
+        const sessionId = await runtime.sessions.currentSession(request.payload.sessionId)
         return await serializeImageMutation(sessionId, async () => {
           try {
             const selected = await runtime.sessions.selectModel(sessionId, {
@@ -332,9 +333,10 @@ export function createEdgeApi(runtime: EdgeApiRuntime) {
       async rename(request: RpcRequest<SessionRenamePayload>) {
         const { sessionId, title } = request.payload
         try {
-          const renamed = await runtime.sessions.renameSession(sessionId, title, runtime.model)
-          if (renamed.publishRequired) runtime.sessionEvent(sessionId, renamed.event)
-          return ok(request, { title: renamed.title, seq: renamed.event.seq })
+          const current = await runtime.sessions.currentSession(sessionId)
+          const renamed = await runtime.sessions.renameSession(current, title, runtime.model)
+          if (renamed.publishRequired) runtime.sessionEvent(current, renamed.event)
+          return ok(request, { title: renamed.title, seq: runtime.sessions.conversationSeq(current, renamed.event.seq) })
         } catch (error) {
           return sessionFailure(request, error, sessionId)
         }
@@ -347,7 +349,8 @@ export function createEdgeApi(runtime: EdgeApiRuntime) {
         }
         try {
           const workspaceId = await runtime.workspaceForSession(sessionId)
-          const child = await runtime.sessions.forkSession(sessionId, atSeq, runtime.model)
+          const source = await runtime.sessions.sessionAt(sessionId, atSeq)
+          const child = await runtime.sessions.forkSession(source.sessionId, source.seq, runtime.model)
           runtime.sessionCreated(child)
           if (workspaceId !== undefined) {
             const attachmentError = await attachPublishedSession(
@@ -500,7 +503,8 @@ export function createEdgeApi(runtime: EdgeApiRuntime) {
         }
       },
       async updateQueue(request: RpcRequest<SessionUpdateQueuePayload>) {
-        const { sessionId, itemId, action } = request.payload
+        const { itemId, action } = request.payload
+        const sessionId = await runtime.sessions.currentSession(request.payload.sessionId)
         // Upstream queue edits replace the pending content with text only.
         if (action.kind === 'edit' && action.content.some(block => block.type !== 'text')) {
           return Promise.resolve(fail(request, {
@@ -543,7 +547,7 @@ export function createEdgeApi(runtime: EdgeApiRuntime) {
       },
 
       async cancel(request: RpcRequest<SessionCancelPayload>) {
-        const { sessionId } = request.payload
+        const sessionId = await runtime.sessions.currentSession(request.payload.sessionId)
         if (runtime.cancel(sessionId)) return ok(request, { accepted: true as const })
         // As upstream, a stop that arrives after the turn ended converges:
         // an existing session accepts it, and only an unknown one fails.

@@ -4,8 +4,11 @@
  */
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 
-/** One session of a conversation: its place in the chain, where its inherited events came from, and its first own position. */
-interface SessionLink { conversation: string; n: number; session: string; map: number[]; base: number }
+/**
+ * One session of a conversation: its place in the chain, where its inherited events came from, and its first own
+ * position. `end` is where the next session took over; the live session has none.
+ */
+export interface SessionLink { conversation: string; n: number; session: string; map: number[]; base: number; end?: number }
 type LinkRow = { conversation: string; n: number; session_id: string; seed_map: string; base: number } & Record<string, SqlStorageValue>
 type Loose = { type: string; seq: number; data: Record<string, unknown>; surfaceOp?: unknown; sourceEventSeqs?: number[] }
 
@@ -13,26 +16,48 @@ type Loose = { type: string; seq: number; data: Record<string, unknown>; surface
 const TRANSIENT = new Set(['agent/inbox/spliced', 'turn/start', 'turn/end', 'step/start', 'step/end', 'tool/call', 'session/end-seed',
   'session/title-llm-request', 'web/deepseek-search-llm-request', 'assistant/chunk', 'assistant/attempt'])
 
+const linkOfRow = (row: LinkRow): SessionLink => ({ conversation: row.conversation, n: row.n, session: row.session_id, map: JSON.parse(row.seed_map) as number[], base: row.base })
+
+/** Messages a history page counts toward its budget, as upstream's pagination does. */
+export function countMessages(events: readonly SessionEvent[]): number {
+  return events.filter(event => (event.type === 'user/message' || event.type === 'assistant/message') && event.surfaceOp === 'append').length
+}
+
 export class EdgeConversations {
+  /** Sessions created for a switch that is not committed yet; nothing outside may see them. */
+  readonly opening = new Set<string>()
+
   constructor(private readonly storage: DurableObjectStorage) {
     storage.sql.exec(`CREATE TABLE IF NOT EXISTS conversation_sessions (conversation TEXT NOT NULL, n INTEGER NOT NULL, session_id TEXT NOT NULL UNIQUE,
       seed_map TEXT NOT NULL, base INTEGER NOT NULL, PRIMARY KEY(conversation, n))`)
   }
 
   private rows(where: string, value: string): SessionLink[] {
-    return this.storage.sql.exec<LinkRow>(`SELECT * FROM conversation_sessions WHERE ${where} = ? ORDER BY n`, value).toArray()
-      .map(row => ({ conversation: row.conversation, n: row.n, session: row.session_id, map: JSON.parse(row.seed_map) as number[], base: row.base }))
+    return this.storage.sql.exec<LinkRow>(`SELECT * FROM conversation_sessions WHERE ${where} = ? ORDER BY n`, value).toArray().map(linkOfRow)
   }
 
   /** Every session of a conversation, oldest first. */
   chain(conversation: string): SessionLink[] {
-    return [{ conversation, n: 0, session: conversation, map: [], base: 0 }, ...this.rows('conversation', conversation)]
+    const links: SessionLink[] = [{ conversation, n: 0, session: conversation, map: [], base: 0 }, ...this.rows('conversation', conversation)]
+    return links.map((link, index) => index + 1 < links.length ? { ...link, end: links[index + 1]!.base } : link)
   }
 
   current(conversation: string): SessionId { return this.chain(conversation).at(-1)!.session as SessionId }
   /** The live session of the conversation that the given session belongs to. */
   latest(session: string): SessionId { return this.current(this.linkOf(session).conversation) }
-  linkOf(session: string): SessionLink { return this.rows('session_id', session)[0] ?? this.chain(session)[0]! }
+  linkOf(session: string): SessionLink {
+    const found = this.rows('session_id', session)[0]
+    return this.chain(found?.conversation ?? session)[found?.n ?? 0]!
+  }
+  /** The session that holds a position of the visible conversation, and the event's position there. */
+  locate(conversation: string, seq: number): { link: SessionLink; seq: number } {
+    const link = this.chain(conversation).findLast(entry => entry.n === 0 || seq >= entry.base)!
+    return { link, seq: toLocal(link, seq) }
+  }
+  /** Every session after a conversation's first, in order, so the last one seen for a conversation is its live one. */
+  later(): SessionLink[] {
+    return this.storage.sql.exec<LinkRow>('SELECT * FROM conversation_sessions ORDER BY conversation, n').toArray().map(linkOfRow)
+  }
 
   /** Position in the visible conversation; an inherited event keeps its first position. */
   toLogical(link: SessionLink, seq: number): number {
@@ -40,8 +65,12 @@ export class EdgeConversations {
     return link.n === 0 ? seq : seq < link.map.length ? link.map[seq]! : link.base + seq - firstOwn(link)
   }
 
-  /** The event as the visible conversation shows it, or undefined for an inherited copy. */
+  /**
+   * The event as the visible conversation shows it, or undefined for an inherited copy. Opening a closed session
+   * can append to its log (`session/end-seed`); the next session owns those positions, so they stay hidden too.
+   */
   visible(link: SessionLink, event: SessionEvent): SessionEvent | undefined {
+    if (link.end !== undefined && this.toLogical(link, event.seq) >= link.end) return undefined
     if (link.n === 0) return event
     if (event.seq < firstOwn(link)) return undefined
     return rewrite(event as unknown as Loose, seq => this.toLogical(link, seq)) as unknown as SessionEvent
@@ -71,6 +100,8 @@ export function addConversationColumn(storage: DurableObjectStorage, table: stri
 }
 
 export function firstOwn(link: { n: number; map: readonly number[] }): number { return link.n === 0 ? 0 : link.map.length + 1 }
+
+export function toLocal(link: SessionLink, seq: number): number { return link.n === 0 ? seq : seq - link.base + firstOwn(link) }
 
 /** Renumber an event and every sequence number it refers to. */
 function rewrite(event: Loose, at: (seq: number) => number): Loose {

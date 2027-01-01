@@ -22,10 +22,10 @@ it('keeps showing a conversation that continues in a new session after compactio
   let worker, browser
   try {
     await writePrebuiltModeWranglerConfig(mode, config)
-    const start = port => unstable_dev(workerArtifactPath(mode), {
+    const start = (port, vars = {}) => unstable_dev(workerArtifactPath(mode), {
       config, env: mode === 'direct' ? '' : 'isolated', persistTo: state,
       ...port === undefined ? {} : { port },
-      vars: { DSH_EDGE_ACCESS_KEY: ownerKey, DEEPSEEK_API_KEY: 'local-fixture-only', DEEPSEEK_BASE_URL: mock.url },
+      vars: { DSH_EDGE_ACCESS_KEY: ownerKey, DEEPSEEK_API_KEY: 'local-fixture-only', DEEPSEEK_BASE_URL: mock.url, ...vars },
       logLevel: 'error',
       experimental: { disableExperimentalWarning: true, showInteractiveDevSession: false, watch: false },
     })
@@ -97,10 +97,13 @@ it('keeps showing a conversation that continues in a new session after compactio
     await say('reply-six')
 
     await worker.stop()
-    worker = await start(port)
+    const personality = 'Your name is Fixture.'
+    worker = await start(port, { DSH_EDGE_PERSONALITY: personality })
     await page.reload()
     await shows([...spoken, 'reply-six'])
     await say('reply-seven')
+    // A conversation from before the personality gets it with its next request.
+    expect(sentToModel('reply-seven')).toContain(personality)
 
     // The automatic compaction switches too: fill the context past its threshold.
     for (let index = 0; index < 9; index++) {
@@ -110,6 +113,12 @@ it('keeps showing a conversation that continues in a new session after compactio
     await say('reply-eight')
     await say('reply-nine')
     expect(sentToModel('reply-nine')).not.toContain('say filler-0')
+    // The compaction kept the personality word for word, once, ahead of everything else.
+    const { system = '', messages } = mock.requests.findLast(body => JSON.stringify(body.messages).includes('say reply-nine'))
+    const sent = JSON.stringify([system, messages])
+    expect(sent.split(personality)).toHaveLength(2)
+    expect(sent.indexOf(personality)).toBeLessThan(sent.indexOf('You run on the dsh-edge software'))
+    expect(sent).not.toContain('You are dsh-edge')
     await shows(['filler-8', 'reply-eight', 'reply-nine'])
     await page.reload()
     await shows(['reply-seven', 'filler-8', 'reply-eight', 'reply-nine'])

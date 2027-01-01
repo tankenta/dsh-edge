@@ -52,4 +52,15 @@ describe('shipped client settings namespaces', () => {
     await edgeSettings(ctx).update('ui-chat', { linkOpening: 'sidebar' })
     expect(chat()).toMatchObject({ linkOpening: 'sidebar' })
   })
+
+  it('delivers a message sent during a turn to that turn unless the owner picks the queue', async () => {
+    const storage = { get: () => Promise.resolve(undefined), put: () => Promise.resolve() } as unknown as DurableObjectStorage
+    const ctx = new Context()
+    await ctx.plugin(EdgeSettings, { storage }).await()
+    registerClientSettings(ctx)
+    const conversation = () => edgeSettings(ctx).describe().find(entry => entry.ns === 'ui-conversation')?.value
+    expect(conversation()).toMatchObject({ busyEnter: 'steer' })
+    await edgeSettings(ctx).update('ui-conversation', { busyEnter: 'queue' })
+    expect(conversation()).toMatchObject({ busyEnter: 'queue' })
+  })
 })

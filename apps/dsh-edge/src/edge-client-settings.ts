@@ -22,7 +22,8 @@ export const CLIENT_SETTINGS = [
   // Most sites refuse to render inside the in-app browser's frame, so chat
   // links open in a new tab, as they did before 0.19; the owner can switch.
   { package: '@deepseek-ai/dsh-client-ui-chat', namespace: 'ui-chat', schema: ChatConfig, base: { linkOpening: 'new-tab' } },
-  { package: '@deepseek-ai/dsh-client-ui-conversation', namespace: 'ui-conversation', schema: ConversationConfig },
+  // A message sent while the agent works reaches it at the next step; queued, it would wait for the whole turn.
+  { package: '@deepseek-ai/dsh-client-ui-conversation', namespace: 'ui-conversation', schema: ConversationConfig, base: { busyEnter: 'steer' } },
   { package: '@deepseek-ai/dsh-client-locale', namespace: 'locale', schema: LocaleConfig },
   { package: '@deepseek-ai/dsh-client-ui-theme', namespace: 'ui-theme', schema: ThemeConfig },
   { package: '@deepseek-ai/dsh-client-ui-settings-general', namespace: 'ui-settings-general', schema: GeneralConfig },
@@ -32,6 +33,6 @@ export const CLIENT_SETTINGS = [
 export function registerClientSettings(ctx: Context): void {
   const settings = edgeSettings(ctx)
   for (const entry of CLIENT_SETTINGS) {
-    settings.register(entry.namespace, entry.schema as never, 'base' in entry ? { base: entry.base } : {})
+    settings.register(entry.namespace, entry.schema as never, 'base' in entry ? { base: entry.base as never } : {})
   }
 }

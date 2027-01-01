@@ -35,8 +35,13 @@ export function installRunGuards(session: object, transport: typeof fetch = fetc
             body: JSON.stringify({ type: 'client-request', method: `session.${method}`, rpcId: crypto.randomUUID(), payload: request }),
             ...signal === undefined ? {} : { signal },
           })
+          const result = response.ok ? (await response.json() as { result: unknown }).result : undefined
+          // The run ended before the message reached it: the message starts the next turn instead of being lost.
+          if (method === 'prompt' && (response.status === 409 || row(row(result)?.error)?.code === 'session/agent-busy')) {
+            return await upstream({ ...request, mode: 'queue' }, signal)
+          }
           if (!response.ok) return { ok: false, error: { code: 'session/busy', message: 'The observed run has ended. Refresh the session before retrying.', details: {} } }
-          return (await response.json() as { result: unknown }).result
+          return result
         })()
       }
     } })

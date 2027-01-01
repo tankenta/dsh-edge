@@ -86,6 +86,7 @@ describe('web selection and API validation', () => {
     for (const apiKeyEnv of ['DSH_EDGE_ACCESS_KEY', 'MCP_TOKEN_github', 'DEEPSEEK_OTHER']) {
       expect(() => requireWebApiSection({ ...ok, apiKeyEnv }), apiKeyEnv).toThrow('belongs to another Edge feature')
     }
+    expect(() => requireWebApiSection({ ...ok, apiKeyEnv: 'DEEPINFRA_API_KEY' })).toThrow('may only be sent to')
   })
 
   it('refuses a saved section that would break either rule', async () => {

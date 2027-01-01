@@ -14,6 +14,25 @@ import CredentialProvider, {
 
 export const EDGE_DEEPSEEK_API_KEY_REF = credentialRef('DEEPSEEK_API_KEY')
 
+export const EDGE_DEEPINFRA_API_KEY_REF = credentialRef('DEEPINFRA_API_KEY')
+
+/** The only origin DeepInfra's key may be sent to. */
+const DEEPINFRA_ORIGIN = 'https://api.deepinfra.com'
+
+/**
+ * Refuse a settings section that would send the DeepInfra key anywhere but to
+ * DeepInfra. That key may be a Worker secret, and the credential seam hands a
+ * value to whichever section names it, so every section that pairs a key name
+ * with an endpoint must pass this check before it is used.
+ * @param name - the key name the section uses; any other name passes.
+ * @param baseURL - the endpoint that would receive the key; an absent one is refused.
+ */
+export function requireDeepInfraEndpoint(name: unknown, baseURL: unknown): void {
+  if (name !== EDGE_DEEPINFRA_API_KEY_REF) return
+  if (typeof baseURL === 'string' && URL.canParse(baseURL) && new URL(baseURL).origin === DEEPINFRA_ORIGIN) return
+  throw new Error(`The credential "${EDGE_DEEPINFRA_API_KEY_REF}" may only be sent to ${DEEPINFRA_ORIGIN}; use that Base URL or another key name.`)
+}
+
 const CREDENTIAL_STORAGE_KEY_PREFIX = 'dsh-edge:credential:'
 
 export interface EdgeCredentialProviderConfig {
@@ -21,9 +40,15 @@ export interface EdgeCredentialProviderConfig {
   storage: DurableObjectStorage
   /** Read the current deployment secret as an immutable fallback. */
   readDeepSeekApiKey(): string | undefined
+  /** Read the current DeepInfra deployment secret, which wins over a stored key. */
+  readDeepInfraApiKey?(): string | undefined
 }
 
-/** Resolve credentials from Durable Object storage with Worker environment fallback. */
+/**
+ * Resolve credentials from Durable Object storage and two Worker secrets.
+ * DeepSeek's secret is a fallback below the stored key. DeepInfra's wins over
+ * it, so setting the secret retires a key entered earlier on the Models page.
+ */
 export class EdgeCredentialProvider extends CredentialProvider {
   private readonly storage: DurableObjectStorage
 
@@ -35,8 +60,10 @@ export class EdgeCredentialProvider extends CredentialProvider {
     this.storage = config.storage
   }
 
-  /** Resolve one credential: DO storage first, then Worker env fallback for DEEPSEEK_API_KEY. */
+  /** Resolve one credential: the DeepInfra secret, then DO storage, then the DeepSeek secret. */
   override async resolve(ref: CredentialRef): Promise<ResolvedCredential | undefined> {
+    const secret = this.deepInfraSecret(ref)
+    if (secret !== undefined) return { value: secret, source: 'worker-secret' }
     const stored = await this.storage.get<string>(storageKey(ref))
     if (typeof stored === 'string' && stored.trim().length > 0) {
       return { value: stored.trim(), source: 'do-storage' }
@@ -56,7 +83,7 @@ export class EdgeCredentialProvider extends CredentialProvider {
     return {
       configured: resolved !== undefined,
       ...resolved === undefined ? {} : { source: resolved.source },
-      writable: true,
+      writable: this.deepInfraSecret(ref) === undefined,
     }
   }
 
@@ -68,6 +95,9 @@ export class EdgeCredentialProvider extends CredentialProvider {
     if (value.trim().length === 0) {
       throw new Error('Credential value must not be empty.')
     }
+    if (this.deepInfraSecret(ref) !== undefined) {
+      throw new Error(`${ref} is set as a Worker secret, which is used instead of a key entered here; change the secret.`)
+    }
     await this.storage.put(storageKey(ref), value)
     this.notifyUpdated(ref)
   }
@@ -75,6 +105,13 @@ export class EdgeCredentialProvider extends CredentialProvider {
   /** Remove a stored credential; only a removal that changed storage is announced. */
   override async unset(ref: CredentialRef): Promise<void> {
     if (await this.storage.delete(storageKey(ref))) this.notifyUpdated(ref)
+  }
+
+  /** The non-blank DeepInfra Worker secret, when `ref` names it. */
+  private deepInfraSecret(ref: CredentialRef): string | undefined {
+    if (ref !== EDGE_DEEPINFRA_API_KEY_REF) return undefined
+    const value = this.config.readDeepInfraApiKey?.()?.trim()
+    return value === undefined || value.length === 0 ? undefined : value
   }
 
   /** Edge currently exposes deployment-secret references, not provider-owned authorization records. */

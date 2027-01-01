@@ -2,7 +2,9 @@ import { Context } from '@deepseek-ai/cordis'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { describe, expect, it } from 'vitest'
 import EdgeCredentialProvider, {
+  EDGE_DEEPINFRA_API_KEY_REF,
   EDGE_DEEPSEEK_API_KEY_REF,
+  requireDeepInfraEndpoint,
 } from '../src/edge-credentials.ts'
 
 function createMockStorage(): DurableObjectStorage {
@@ -177,5 +179,56 @@ describe('dsh-edge credential provider', () => {
     } finally {
       await ctx.fiber.dispose()
     }
+  })
+
+  it('uses the DeepInfra secret instead of a key stored earlier', async () => {
+    const ctx = new Context()
+    const storage = createMockStorage()
+    let secret: string | undefined
+    await ctx.plugin(EdgeCredentialProvider, {
+      storage,
+      readDeepSeekApiKey: () => 'deepseek-env-key',
+      readDeepInfraApiKey: () => secret,
+    }).await()
+    try {
+      const ref = EDGE_DEEPINFRA_API_KEY_REF
+      expect(await ctx.credentials.resolve(ref)).toBeUndefined()
+      await ctx.credentials.set(ref, 'page-key')
+      for (const blank of [undefined, '  ']) {
+        secret = blank
+        expect(await ctx.credentials.resolve(ref)).toEqual({ value: 'page-key', source: 'do-storage' })
+        expect(await ctx.credentials.describe(ref)).toEqual({ configured: true, source: 'do-storage', writable: true })
+      }
+
+      secret = ' env-key '
+      expect(await ctx.credentials.resolve(ref)).toEqual({ value: 'env-key', source: 'worker-secret' })
+      expect(await ctx.credentials.describe(ref)).toEqual({ configured: true, source: 'worker-secret', writable: false })
+      // A key that would not be used is refused instead of silently stored.
+      await expect(ctx.credentials.set(ref, 'new-page-key')).rejects.toThrow('set as a Worker secret')
+      expect(await ctx.credentials.resolve(credentialRef('OTHER_KEY'))).toBeUndefined()
+
+      await ctx.credentials.unset(ref)
+      secret = undefined
+      expect(await ctx.credentials.resolve(ref)).toBeUndefined()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('lets the DeepInfra key go only to DeepInfra', () => {
+    for (const url of ['https://api.deepinfra.com/v1/openai', 'https://API.deepinfra.com:443/anthropic']) {
+      expect(() => { requireDeepInfraEndpoint('DEEPINFRA_API_KEY', url) }, url).not.toThrow()
+    }
+    for (const url of [
+      undefined, '', 'not a url',
+      'http://api.deepinfra.com/v1/openai',
+      'https://api.deepinfra.com:8443/v1/openai',
+      'https://api.deepinfra.com.example.com/v1',
+      'https://api.deepinfra.com@example.com/v1',
+      'https://example.com/https://api.deepinfra.com',
+    ]) {
+      expect(() => { requireDeepInfraEndpoint('DEEPINFRA_API_KEY', url) }, String(url)).toThrow('may only be sent to')
+    }
+    expect(() => { requireDeepInfraEndpoint('OPENROUTER_API_KEY', 'https://openrouter.ai/api/v1') }).not.toThrow()
   })
 })

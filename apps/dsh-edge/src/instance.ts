@@ -241,6 +241,7 @@ export interface EdgeEnv {
   DSH_EDGE_ATTACHMENTS?: R2Bucket
   DSH_EDGE_ACCESS_KEY?: string
   DEEPSEEK_API_KEY?: string
+  DEEPINFRA_API_KEY?: string
   DEEPSEEK_BASE_URL?: string
   DEEPSEEK_MAX_OUTPUT_TOKENS?: string
   DEEPSEEK_MODEL?: string
@@ -348,6 +349,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     this.ctx.storage,
     {
       readDeepSeekApiKey: () => this.env.DEEPSEEK_API_KEY,
+      readDeepInfraApiKey: () => this.env.DEEPINFRA_API_KEY,
       attachmentStorage: this.attachmentStorage,
       ...this.env.DEEPSEEK_SEARCH_BASE_URL === undefined
         ? {}

@@ -16,9 +16,10 @@
  */
 import { Context, type Fiber } from '@deepseek-ai/cordis'
 import { deepEqual, updateVolatile, volatileEntries } from '@deepseek-ai/cosmokit'
-import type { StreamChunk } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { type LlmDiscoveredModel, type LlmModelDiscoveryRequest, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import * as dshLlmDeepseekApiKey from '@deepseek-ai/dsh-llm-deepseek-api-key'
 import * as dshLlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
+import { requireDeepInfraEndpoint } from './edge-credentials.ts'
 import { upgradeLegacyDeepSeekBaseURL } from './deepseek.ts'
 import { edgeSettings } from './edge-settings.ts'
 
@@ -31,7 +32,13 @@ export const DEEPSEEK_SETTINGS_NAMESPACE = 'llm-deepseek'
 /** Mount the DeepSeek API-key provider on the settings namespace the Models page edits. */
 export async function mountDeepSeekProvider(ctx: Context, base: Record<string, unknown>): Promise<void> {
   const settings = edgeSettings(ctx)
-  const scope = settings.register(DEEPSEEK_SETTINGS_NAMESPACE, dshLlmDeepseekApiKey.Config, { base })
+  const scope = settings.register(DEEPSEEK_SETTINGS_NAMESPACE, dshLlmDeepseekApiKey.Config, {
+    base,
+    validate: value => {
+      const { apiKeyEnv, baseURL } = value as { apiKeyEnv?: unknown, baseURL?: unknown }
+      requireDeepInfraEndpoint(apiKeyEnv, baseURL)
+    },
+  })
   // A Base URL saved on the 0.18 Models page may be DeepSeek's old
   // OpenAI-compatible root; move it to the Messages root once, visibly.
   const saved = (settings.describe().find(entry => entry.ns === DEEPSEEK_SETTINGS_NAMESPACE)?.user as { baseURL?: unknown } | undefined)?.baseURL
@@ -61,6 +68,23 @@ export async function mountDeepSeekProvider(ctx: Context, base: Record<string, u
 export const PI_AI_SETTINGS_NAMESPACE = 'llm-pi-ai'
 
 /**
+ * Upstream's LLM runtime, with one more check on model discovery. The Models
+ * page lists an edited route's models before the edit is saved, and upstream
+ * then sends the route's stored key to the unsaved Base URL, which no settings
+ * check has seen.
+ */
+export class EdgeLlmRuntime extends LlmRuntime {
+  override async discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal?: AbortSignal): Promise<LlmDiscoveredModel[]> {
+    if (settingsNs === PI_AI_SETTINGS_NAMESPACE && request.provider !== undefined && request.baseURL !== undefined && request.apiKey === undefined) {
+      const saved = edgeSettings(this.ctx).describe().find(entry => entry.ns === PI_AI_SETTINGS_NAMESPACE)?.value as
+        { providers?: Record<string, { apiKeyEnv?: unknown }> } | undefined
+      requireDeepInfraEndpoint(saved?.providers?.[request.provider]?.apiKeyEnv, request.baseURL)
+    }
+    return await super.discoverModels(settingsNs, request, signal)
+  }
+}
+
+/**
  * Mount upstream's pi-ai provider routes on the namespace the Models page
  * edits. No route is configured by default. A save is refused when a route's
  * Base URL is not an HTTP(S) URL without credentials, as DEEPSEEK_BASE_URL is,
@@ -84,6 +108,7 @@ export async function mountPiAiProvider(ctx: Context): Promise<Fiber> {
         if (typeof profile.baseURL === 'string') requireProviderBaseURL(provider, profile.baseURL)
         requireAllowedHeaders(provider, profile.headers)
         requireRouteCredentialName(provider, profile.apiKeyEnv)
+        requireDeepInfraEndpoint(profile.apiKeyEnv, profile.baseURL)
       }
       if (fiber !== undefined) {
         // The provider's own check, as the Loader runs it: on the running

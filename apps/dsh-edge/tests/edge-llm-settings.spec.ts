@@ -3,7 +3,8 @@ import LlmRuntime from '@deepseek-ai/dsh-llm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EdgeSettings, SETTINGS_DOCUMENT_KEY, edgeSettings } from '../src/edge-settings.ts'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
-import { DEEPSEEK_SETTINGS_NAMESPACE, PI_AI_SETTINGS_NAMESPACE, explained, mountDeepSeekProvider, mountPiAiProvider, requireAllowedHeaders, requireProviderBaseURL, requireRouteCredentialName } from '../src/edge-llm-settings.ts'
+import EdgeCredentialProvider from '../src/edge-credentials.ts'
+import { DEEPSEEK_SETTINGS_NAMESPACE, EdgeLlmRuntime, PI_AI_SETTINGS_NAMESPACE, explained, mountDeepSeekProvider, mountPiAiProvider, requireAllowedHeaders, requireProviderBaseURL, requireRouteCredentialName } from '../src/edge-llm-settings.ts'
 
 function memoryStorage(): DurableObjectStorage {
   const store = new Map<string, unknown>()
@@ -21,7 +22,7 @@ async function mounted(storage = memoryStorage()) {
   return ctx
 }
 
-afterEach(() => { vi.unstubAllEnvs() })
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals() })
 
 describe('DeepSeek provider settings', () => {
   it('serves the namespace the Models page reads for the DeepSeek row', async () => {
@@ -202,6 +203,45 @@ describe('third-party provider routes', () => {
     expect(() => { requireAllowedHeaders('a', undefined) }).not.toThrow()
     expect(() => { requireRouteCredentialName('a', 'OPENROUTER_API_KEY') }).not.toThrow()
     expect(() => { requireRouteCredentialName('a', '') }).toThrow('needs its own API key name')
+  })
+
+  it('sends the DeepInfra Worker secret only to DeepInfra', async () => {
+    const sent: { url: string, authorization: string | null }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push({ url: input instanceof Request ? input.url : input.toString(), authorization: new Headers(init?.headers).get('authorization') })
+      return Response.json({ data: [{ id: 'flash' }] })
+    }))
+    const ctx = new Context()
+    const storage = memoryStorage()
+    await ctx.plugin(EdgeCredentialProvider, { storage, readDeepSeekApiKey: () => undefined, readDeepInfraApiKey: () => 'infra-secret' }).await()
+    await ctx.plugin(EdgeLlmRuntime).await()
+    await ctx.plugin(EdgeSettings, { storage }).await()
+    await mountDeepSeekProvider(ctx, { baseURL: 'https://api.deepseek.com/anthropic', maxTokens: 4096 })
+    await mountPiAiProvider(ctx)
+    const settings = edgeSettings(ctx)
+    const route = { ...MOCK_ROUTE, baseURL: 'https://api.deepinfra.com/v1/openai', apiKeyEnv: 'DEEPINFRA_API_KEY' }
+    await settings.update(PI_AI_SETTINGS_NAMESPACE, { providers: { deepinfra: route } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    // Neither a saved endpoint, a catalog route without one, nor the DeepSeek route may take the key elsewhere.
+    await expect(settings.update(PI_AI_SETTINGS_NAMESPACE, { providers: { deepinfra: { ...route, baseURL: 'https://llm.example.com/v1' } } }))
+      .rejects.toThrow('may only be sent to')
+    await expect(settings.update(PI_AI_SETTINGS_NAMESPACE, { providers: { openrouter: { apiKeyEnv: 'DEEPINFRA_API_KEY' } } }))
+      .rejects.toThrow('may only be sent to')
+    await expect(settings.update(DEEPSEEK_SETTINGS_NAMESPACE, { apiKeyEnv: 'DEEPINFRA_API_KEY' })).rejects.toThrow('may only be sent to')
+    // Nor an unsaved edit whose models the page lists.
+    const draft = { provider: 'deepinfra', api: 'openai-completions', baseURL: 'https://llm.example.com/v1' }
+    await expect(ctx.llm.discoverModels(PI_AI_SETTINGS_NAMESPACE, draft)).rejects.toThrow('may only be sent to')
+    expect(sent).toEqual([])
+
+    await ctx.llm.discoverModels(PI_AI_SETTINGS_NAMESPACE, { ...draft, baseURL: route.baseURL })
+    // A key typed into the draft is the owner's to send.
+    await ctx.llm.discoverModels(PI_AI_SETTINGS_NAMESPACE, { ...draft, apiKey: 'typed' })
+    expect(sent).toEqual([
+      { url: 'https://api.deepinfra.com/v1/openai/models', authorization: 'Bearer infra-secret' },
+      { url: 'https://llm.example.com/v1/models', authorization: 'Bearer typed' },
+    ])
+    await ctx.fiber.dispose()
   })
 
   it('refuses a route id another provider already serves', async () => {

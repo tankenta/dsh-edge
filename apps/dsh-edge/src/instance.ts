@@ -214,7 +214,14 @@ function remoteFailureOf(error: unknown): { code: string; message: string; detai
   }
 }
 
-type RemoteStreamEntry = { abort: AbortController; done: Promise<void> }
+type RemoteStreamEntry = {
+  abort: AbortController
+  done: Promise<void>
+  /** The session a history stream follows. */
+  session?: string | undefined
+  /** Aborted only so that the client opens the stream again. */
+  reopen?: boolean
+}
 const remoteStreams = new WeakMap<WebSocket, Map<string, RemoteStreamEntry>>()
 
 /** Mirror the upstream session-list projection fold at the Edge transport seam. */
@@ -458,7 +465,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     mutateSettings: (ns, ops, rev) => this.sessions.mutateSettings(ns, ops, rev),
     listConfigurableProviders: () => this.sessions.listConfigurableProviders(),
     listLlmProviders: () => this.sessions.listLlmProviders(),
-    isRunning: sessionId => this.activeTurns.has(sessionId),
+    isRunning: sessionId => this.activeTurns.has(this.sessions.conversations?.latest(sessionId) ?? sessionId),
     prompt: input => this.startApiPrompt(input),
     hasPrompt: (sessionId, rpcId, digest) => this.mainQueue.hasReceipt(sessionId, `edge:${rpcId}`, digest),
     updateQueue: (sessionId, itemId, action) => this.updateQueue(sessionId, itemId, action),
@@ -723,7 +730,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
           // cancel, so a turn could start meanwhile; the answer is given here
           // instead, and nothing is cancelled.
           if (url.pathname === '/api/session.cancel' && typeof payload?.sessionId === 'string'
-            && !this.activeTurns.has(SessionId(payload.sessionId))) {
+            && !this.activeTurns.has(this.sessions.conversations!.latest(payload.sessionId))) {
             const sessionId = SessionId(payload.sessionId)
             const result = await this.sessions.getApiSessionSummary(sessionId).then(
               () => ({ ok: true, value: { accepted: true } }),
@@ -960,7 +967,9 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
         }
         if (failure === undefined && !this.activeTurns.has(sessionId)) {
           // The conversation stays on its long session if the switch fails.
-          await this.sessions.rotateConversation(sessionId).catch((error: unknown) => { console.error('dsh-edge conversation switch failed.', error) })
+          const next = await this.sessions.rotateConversation(sessionId)
+            .catch((error: unknown) => { console.error('dsh-edge conversation switch failed.', error) })
+          if (next !== undefined) this.reopenFollowers(sessionId)
         }
         if (this.activeTurns.has(sessionId)) throw failure ?? new Error('Main session cleanup did not finish.')
         completed++
@@ -1091,10 +1100,26 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     }
 
     const abort = new AbortController()
-    const done = this.pumpRemoteStream(socket, gateway, peer, streamId, endpoint, payload, abort)
+    const stream: RemoteStreamEntry = { abort, done: Promise.resolve() }
+    streams.set(streamId, stream)
+    const done = this.pumpRemoteStream(socket, gateway, peer, streamId, endpoint, payload, stream)
       .catch(() => {})
-    streams.set(streamId, { abort, done })
+    stream.done = done
     void done.then(() => { if (streams.get(streamId)?.abort === abort) streams.delete(streamId) })
+  }
+
+  /**
+   * A switch closes the session that open history streams follow. Ending them makes each client open its stream
+   * again, as after a lost connection, and the new stream continues from the conversation's live session.
+   */
+  private reopenFollowers(closed: SessionId): void {
+    for (const socket of this.ctx.getWebSockets('remote.mux')) {
+      for (const stream of remoteStreams.get(socket)?.values() ?? []) {
+        if (stream.session !== closed) continue
+        stream.reopen = true
+        stream.abort.abort(new Error('The conversation continues in a new session.'))
+      }
+    }
   }
 
   private async pumpRemoteStream(
@@ -1104,11 +1129,20 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     streamId: string,
     endpoint: string,
     payload: unknown,
-    abort: AbortController,
+    stream: RemoteStreamEntry,
   ): Promise<void> {
+    const { abort } = stream
+    const end = () => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'end', streamId })) }
     try {
+      const remote = this.sessions.conversationRemote()
+      const args = (payload as { args?: Record<string, unknown> } | undefined)?.args
+      let target = args
+      if (args !== undefined) {
+        target = await remote.request(endpoint, args)
+        if (endpoint === 'session/follow') stream.session = ((target.request ?? target) as { address?: { sessionId?: string } }).address?.sessionId
+      }
       // No mounted Remote endpoint declares client-to-host items; the owner Peer owns the stream.
-      let source = await gateway.wireStream.open(endpoint, payload, emptyUplink(), peer, abort.signal)
+      let source = await gateway.wireStream.open(endpoint, args === undefined ? payload : { ...payload as object, args: target }, emptyUplink(), peer, abort.signal)
       if (endpoint === 'workspaceFiles/changes') {
         const iterator = source[Symbol.asyncIterator]()
         let first = true
@@ -1122,19 +1156,18 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
           return: () => iterator.return?.() ?? Promise.resolve({ done: true as const, value: undefined }),
         }) }
       }
-      // Upstream frames pass through unchanged: the 0.2.0 control stream carries
-      // only projection baselines and sequenced projection frames, and the
-      // client rejects any other frame. Queued inputs the Edge holds before
-      // admission reach this tab as the client's own submission echoes.
-      for await (const value of source) {
+      // Frames keep upstream's shapes, since the client rejects any other; only
+      // ids and positions of a conversation that switched sessions change.
+      // Queued inputs the Edge holds before admission reach this tab as the
+      // client's own submission echoes.
+      for await (const value of remote.frames(endpoint, args ?? {}, source)) {
         if (socket.readyState !== WebSocket.OPEN) break
         socket.send(JSON.stringify({ type: 'item', streamId, value }))
       }
-      if (!abort.signal.aborted && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ type: 'end', streamId }))
-      }
+      if (!abort.signal.aborted || stream.reopen === true) end()
     } catch (error) {
-      if (!abort.signal.aborted && socket.readyState === WebSocket.OPEN) {
+      if (stream.reopen === true) end()
+      else if (!abort.signal.aborted && socket.readyState === WebSocket.OPEN) {
         try {
           const failure = gateway.wireStream.failure(error)
           socket.send(JSON.stringify({ type: 'error', streamId, error: failure }))
@@ -1512,7 +1545,9 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
   }
 
   private async stageUpload(url: URL, request: Request, route: (request: Request) => Promise<Response>): Promise<Response> {
-    const sessionId = url.searchParams.get('sessionId')
+    const requested = url.searchParams.get('sessionId')
+    // The prompt binds its files in the conversation's live session, so they are staged there.
+    const sessionId = requested === null || requested === '' ? requested : this.sessions.conversations!.latest(requested)
     // Upstream answers a malformed request (method, content type, no session)
     // itself; checking its preconditions first keeps such a request from
     // resuming, and so writing to, a cold session.
@@ -1534,7 +1569,10 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
         })
       }
     }
-    return await route(request)
+    if (sessionId === null || sessionId === requested) return await route(request)
+    const target = new URL(url)
+    target.searchParams.set('sessionId', sessionId)
+    return await route(new Request(target, request))
   }
 
   private async withWorkspaceFileScope<T>(run: () => Promise<T>): Promise<T> {
@@ -1709,7 +1747,15 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     }
     const interceptor = this.sessions.typertRpcInterceptor()
     if (interceptor === undefined) return edgeDispatch()
+    const endpoint = `${ns}/${method}`
+    const remote = this.sessions.conversationRemote()
+    const clientArgs = args
     try {
+      if (endpoint === 'session/page') {
+        const page = await remote.page(clientArgs)
+        if (page !== undefined) return typertRpcResponse(rpcId, { ok: true, value: page })
+      }
+      const args = await remote.request(endpoint, clientArgs)
       // The gateway's own RPC path encodes results (byte values included) for the Connection wire.
       // A command may run model work (/compact summarizes the history), so it
       // gets a turn's deadline and ends early only if the caller disconnects.
@@ -1718,7 +1764,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
         ns === 'commands' ? request.signal : undefined,
       )
       const deadline = timeout.signal
-      const invoke = () => interceptor.dispatch(`${ns}/${method}`, payload ?? { args }, deadline)
+      const invoke = () => interceptor.dispatch(endpoint, { ...payload, args }, deadline)
       if (ns === 'skills' && method === 'list') await this.refreshSessionSkills(args)
       // Agent-scoped commands (including /plan) use the same residency budget.
       // Their upstream lookup may otherwise leave a cold Agent permanently live.
@@ -1747,7 +1793,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
       if (!result.ok && isUnservedEndpointError(result.error)) {
         try { return await edgeDispatch() } catch {}
       }
-      return typertRpcResponse(rpcId, result)
+      return typertRpcResponse(rpcId, result.ok ? { ...result, value: remote.result(endpoint, clientArgs, result.value) } : result)
     } catch (error) {
       return Response.json({ type: 'server-response', rpcId, result: {
         ok: false,
@@ -1800,14 +1846,15 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
 
   /** Both HTTP spellings bind controls to the same observed run before dispatch. */
   private withObservedTurn<T>(expected: string, sessionId: string | undefined, dispatch: () => Promise<T>, endedCancel = false): Promise<T> {
-    const active = sessionId === undefined ? undefined : this.activeTurns.get(SessionId(sessionId))
+    const live = sessionId === undefined ? undefined : this.sessions.conversations!.latest(sessionId)
+    const active = live === undefined ? undefined : this.activeTurns.get(live)
     // A Stop for a run that has already ended converges as upstream's cancel
     // does: with no active turn it reaches the handler, which accepts it for
     // an existing session. Only the Typert route (the Web client's) passes
     // endedCancel: no await separates this check from its handler's cancel,
     // so a turn cannot start in between and be stopped instead.
     if (endedCancel && active === undefined) return dispatch()
-    if (active === undefined || active.turnStartSeq === undefined || String(active.turnStartSeq) !== expected) throw new EdgeHttpError(409, 'The observed run has ended.')
+    if (active === undefined || active.turnStartSeq === undefined || String(this.sessions.conversationSeq(live!, active.turnStartSeq)) !== expected) throw new EdgeHttpError(409, 'The observed run has ended.')
     return this.controlTarget.run(active.turnId, dispatch)
   }
 
@@ -2452,10 +2499,11 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
   }
 
   private cancelTurn(sessionId: SessionId, request: Request): Response {
-    const active = this.activeTurns.get(sessionId)
+    const live = this.sessions.conversations!.latest(sessionId)
+    const active = this.activeTurns.get(live)
     const expected = request.headers.get('x-dsh-edge-turn-seq')
-    if (expected !== null && String(active?.turnStartSeq) !== expected) throw new EdgeHttpError(409, 'The observed run has ended.')
-    if (active === undefined || !this.requestTurnCancellation(sessionId)) {
+    if (expected !== null && (active?.turnStartSeq === undefined || String(this.sessions.conversationSeq(live, active.turnStartSeq)) !== expected)) throw new EdgeHttpError(409, 'The observed run has ended.')
+    if (active === undefined || !this.requestTurnCancellation(live)) {
       throw new EdgeHttpError(409, 'The session has no active turn in this Worker instance.')
     }
     const response: CancelEdgeTurnResponse = {

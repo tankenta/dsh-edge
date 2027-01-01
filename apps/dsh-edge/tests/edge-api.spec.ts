@@ -119,6 +119,8 @@ function runtime(
         failures: [],
       })),
       currentSession: vi.fn(async (id: SessionId) => id),
+      sessionAt: vi.fn(async (sessionId: SessionId, seq: number | undefined) => ({ sessionId, seq })),
+      conversationSeq: vi.fn((_id: SessionId, seq: number) => seq),
       projectionSnapshot: vi.fn(() => undefined),
       projectionCachedSnapshot: vi.fn((_summary: unknown) => undefined),
       agentPresetRows: vi.fn(async (): Promise<EdgeAgentPresetRow[]> => [STANDARD_ROW]),

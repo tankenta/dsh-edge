@@ -937,6 +937,9 @@ export async function startMockDeepSeek(port = 0, { estimateUsage = false } = {}
         text = `![workspace image](${prompt.slice('show workspace image '.length).trim()})`
       } else if (prompt === 'rate limited once') {
         text = 'retry-finished'
+      } else if (prompt.startsWith('say ')) {
+        // The first word after `say` comes back, so a test can tell each reply apart whatever padding follows.
+        text = prompt.split(/\s+/u)[1]
       } else if (prompt.includes('history')) {
         const hasPriorAnswer = messages.some(message =>
           message.role === 'assistant' && message.content === 'remembered-alpha')

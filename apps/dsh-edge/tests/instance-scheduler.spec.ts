@@ -177,7 +177,10 @@ it('releases RPC deadlines after metadata responses and failures, preserving lon
     return { ok: true, value: {} }
   })
   const runtime = Object.assign(Object.create(DshEdgeInstance.prototype) as object, {
-    sessions: { typertRpcInterceptor: () => ({ dispatch }) },
+    sessions: {
+      typertRpcInterceptor: () => ({ dispatch }),
+      conversationRemote: () => ({ request: async (_endpoint: string, args: object) => args, result: (_endpoint: string, _args: object, value: unknown) => value }),
+    },
   }) as unknown as { handleTypertRpc(request: Request, url: URL): Promise<Response> }
   const invoke = (path: string, signal?: AbortSignal) => {
     const request = new Request(`https://local.invalid/api/${path}`, {

@@ -61,11 +61,11 @@ After building, run `DSH_EDGE_PLAYWRIGHT_CHANNEL=chrome node tests/schedule.prob
 One conversation can go on for months; there is no need to start a new one.
 
 - **Compaction** starts at 120,000 tokens (80 % of the window for models with less than 150,000) and keeps about the last 20,000 tokens word for word. The summary lists what each part of the conversation was about and the decisions that still hold; older entries are copied, never summarized again.
-- **Session switch.** An upstream session keeps its whole log in memory even after a compaction. So after the turn ends, Edge continues the conversation in a new session that holds only the system prompt, the summary, and the recent turns, and closes the old one. The conversation's id, history, and event order stay the same, and queued inputs and reminders move along. It does not switch while the conversation has a subagent open.
+- **Session switch.** An upstream session keeps its whole log in memory even after a compaction. So after the turn ends, Edge continues the conversation in a new session that holds only the system prompt, the summary, and the recent turns, and closes the old one. The conversation's id, history, and event order stay the same, and queued inputs and reminders move along. The Web client keeps addressing the conversation: `edge-conversation-remote.ts` points its requests at the live session and renumbers what comes back, and an open history stream ends at the switch so that the client opens it again. It does not switch while the conversation has a subagent open.
 - **Memory** (`edge-memory.ts`) has three layers in Durable Object SQLite: the original messages, cards the model saves with `memory_save`, and a summary of the pinned cards that every request includes. `memory_search` and `conversation_read` reach the first two. All conversations share the memory; the facts in a compaction summary come from that conversation alone.
 - **One open agent.** A turn closes the agents of other sessions that are neither in use nor waiting for a subagent, so their logs do not take up memory.
 
-Known limits after a session switch: Stop, model selection, rename, fork, the session log and Markdown exports, and the queue display still address the conversation's first session. `memory_search` scans the original messages without an index.
+Known limits after a session switch: the session log and Markdown exports cover only the conversation's first session, and replies after the switch cannot be rated. The turn and token totals under the composer and the turn rail start again from the recent turns; the history itself stays complete. `memory_search` scans the original messages without an index.
 
 ## Subagents
 

@@ -31,6 +31,21 @@ describe('one conversation over several sessions', () => {
     storage.close()
   })
 
+  it('hides what a closed session appends after the switch', () => {
+    const { storage, conversations } = open()
+    conversations.advance('a', 'b', [0, 7, 8], 10)
+    conversations.advance('b', 'c', [0], 9)
+    // Opening `a` or `b` again writes one event at the position its successor already uses.
+    for (const [session, last] of [['a', 9], ['b', 8]] as const) {
+      const link = conversations.linkOf(session)
+      expect(conversations.visible(link, event(last, 'turn/end'))).toBeDefined()
+      expect(conversations.visible(link, event(last + 1, 'session/end-seed'))).toBeUndefined()
+    }
+    expect([9, 10, 14, 15].map(seq => conversations.locate('a', seq)).map(({ link, seq }) => [link.session, seq]))
+      .toEqual([['a', 9], ['b', 4], ['b', 8], ['c', 2]])
+    storage.close()
+  })
+
   it('moves queued inputs and reminders with the conversation', () => {
     const { storage, conversations } = open()
     storage.sql.exec("INSERT INTO dsh_schedule_tasks (id,session_id,conversation,record,active,due,created) VALUES ('t','a','a','{}',1,5,1)")

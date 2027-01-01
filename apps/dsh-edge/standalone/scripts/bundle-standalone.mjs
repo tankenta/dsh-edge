@@ -10,6 +10,7 @@ import { parse, printParseErrorCode } from 'jsonc-parser'
 import edgePackage from '../../package.json' with { type: 'json' }
 import { requireWorkerSizeLimit, WORKER_SIZE_LIMIT_BYTES } from '../../scripts/bundle-size.mjs'
 import { renderParsedSourceModeWranglerConfig } from '../../scripts/wrangler-config-core.mjs'
+import { toAsciiBundle } from './ascii-bundle.mjs'
 
 // Additional npm scopes to recognize when building the published-package alias
 // table and the runtime-dependency lock guard below, for forks that bundle their
@@ -198,8 +199,8 @@ async function publishArtifact(runtimeMode, source) {
   const destination = join(destinationDirectory, 'index.js')
   await removeGeneratedDirectory(destinationDirectory)
   await mkdir(destinationDirectory, { recursive: true, mode: 0o755 })
-  const bundle = (await readFile(source, 'utf8'))
-    .replace(/\n\/\/# sourceMappingURL=index\.js\.map\s*$/u, '\n')
+  const bundle = toAsciiBundle((await readFile(source, 'utf8'))
+    .replace(/\n\/\/# sourceMappingURL=index\.js\.map\s*$/u, '\n'))
   await writeFile(destination, bundle, { encoding: 'utf8', mode: 0o644, flag: 'wx' })
   process.stdout.write(`Wrote standalone ${runtimeMode} Worker artifact to ${destination}.\n`)
 }

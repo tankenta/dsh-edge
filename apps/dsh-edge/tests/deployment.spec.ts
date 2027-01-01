@@ -51,6 +51,12 @@ describe('dsh-edge deployment configuration', () => {
     expect(resolveEdgeDeploymentHealth(VALID_SOURCE)).not.toHaveProperty('workerVersionId')
   })
 
+  it('reports Parallel as the search provider while its key is set', () => {
+    expect(resolveEdgeDeploymentProfile({ ...VALID_SOURCE, PARALLEL_API_KEY: 'parallel-key' }).search)
+      .toEqual({ provider: 'parallel', baseURL: 'https://eu.parallel.ai', credentialRef: 'PARALLEL_API_KEY' })
+    expect(resolveEdgeDeploymentProfile({ ...VALID_SOURCE, PARALLEL_API_KEY: '  ' }).search.provider).toBe('deepseek-official')
+  })
+
   it('projects validated deployment choices without returning the API key', () => {
     const profile = resolveEdgeDeploymentProfile({
       ...VALID_SOURCE,
@@ -75,7 +81,7 @@ describe('dsh-edge deployment configuration', () => {
       maxTokens: 4_096,
       model: 'deepseek-custom',
       reasoningEffort: 'max',
-      searchBaseURL: 'https://search-gateway.example/anthropic/v1',
+      search: { provider: 'deepseek-official', baseURL: 'https://search-gateway.example/anthropic/v1', credentialRef: 'DEEPSEEK_API_KEY' },
       streamIdleTimeoutMs: 30_000,
       commandTimeoutPolicy: {
         defaultTimeoutMs: 10_000,

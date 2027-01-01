@@ -248,6 +248,7 @@ export interface EdgeEnv {
   DEEPSEEK_REASONING_EFFORT?: string
   DEEPSEEK_SEARCH_BASE_URL?: string
   DEEPSEEK_STREAM_IDLE_TIMEOUT_MS?: string
+  PARALLEL_API_KEY?: string
   DSH_EDGE_DEFAULT_COMMAND_TIMEOUT_MS?: string
   DSH_EDGE_MAX_COMMAND_TIMEOUT_MS?: string
 }
@@ -351,9 +352,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
       readDeepSeekApiKey: () => this.env.DEEPSEEK_API_KEY,
       readDeepInfraApiKey: () => this.env.DEEPINFRA_API_KEY,
       attachmentStorage: this.attachmentStorage,
-      ...this.env.DEEPSEEK_SEARCH_BASE_URL === undefined
-        ? {}
-        : { searchBaseURL: this.env.DEEPSEEK_SEARCH_BASE_URL },
+      search: this.env,
       ...this.env.DSH_EDGE_ATTACHMENTS === undefined
         ? {}
         : { attachmentBucket: this.env.DSH_EDGE_ATTACHMENTS },

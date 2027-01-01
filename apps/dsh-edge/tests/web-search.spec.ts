@@ -36,7 +36,7 @@ describe('dsh-edge Web Search composition', () => {
       await ctx.plugin(SystemPrompt).await()
       await ctx.plugin(ToolRuntime).await()
       await ctx.plugin(NativeExecutor).await()
-      await installEdgeWebSearch(ctx, 'https://search.test/anthropic/v1')
+      await installEdgeWebSearch(ctx, { DEEPSEEK_SEARCH_BASE_URL: 'https://search.test/anthropic/v1' })
 
       const result = await executeOne(ctx, {
         signal: new AbortController().signal,
@@ -72,7 +72,7 @@ describe('dsh-edge Web Search composition', () => {
       await ctx.plugin(SystemPrompt).await()
       await ctx.plugin(ToolRuntime).await()
       await ctx.plugin(NativeExecutor).await()
-      await installEdgeWebSearch(ctx, 'https://search.test/anthropic/v1')
+      await installEdgeWebSearch(ctx, { DEEPSEEK_SEARCH_BASE_URL: 'https://search.test/anthropic/v1' })
       const search = () => executeOne(ctx, {
         signal: new AbortController().signal,
         callId: CallId(`search-${String(urls.length)}`),
@@ -115,7 +115,7 @@ describe('dsh-edge Web Search composition', () => {
       await ctx.plugin(SystemPrompt).await()
       await ctx.plugin(ToolRuntime).await()
       await ctx.plugin(NativeExecutor).await()
-      await installEdgeWebSearch(ctx, 'https://search.test/anthropic/v1')
+      await installEdgeWebSearch(ctx, { DEEPSEEK_SEARCH_BASE_URL: 'https://search.test/anthropic/v1' })
       await executeOne(ctx, { signal: new AbortController().signal, callId: CallId('legacy'), name: 'web_search', arguments: { queries: ['edge'] } })
       expect(urls[0]).toMatch(/^https:\/\/search\.test\/anthropic\/v1\//u)
       expect(edgeSettings(ctx).describe().find(entry => entry.ns === WEB_SEARCH_SETTINGS_NAMESPACE)?.user).toBeUndefined()
@@ -146,7 +146,7 @@ describe('dsh-edge Web Search composition', () => {
       await ctx.plugin(SystemPrompt).await()
       await ctx.plugin(ToolRuntime).await()
       await ctx.plugin(NativeExecutor).await()
-      await installEdgeWebSearch(ctx, 'https://search.test/anthropic/v1')
+      await installEdgeWebSearch(ctx, { DEEPSEEK_SEARCH_BASE_URL: 'https://search.test/anthropic/v1' })
 
       const result = await executeOne(ctx, {
         signal: new AbortController().signal,
@@ -187,7 +187,7 @@ describe('dsh-edge Web Search composition', () => {
       await ctx.plugin(SystemPrompt).await()
       await ctx.plugin(ToolRuntime).await()
       await ctx.plugin(NativeExecutor).await()
-      await installEdgeWebSearch(ctx, 'https://search.test/anthropic/v1')
+      await installEdgeWebSearch(ctx, { DEEPSEEK_SEARCH_BASE_URL: 'https://search.test/anthropic/v1' })
 
       const result = executeOne(ctx, {
         signal: new AbortController().signal,

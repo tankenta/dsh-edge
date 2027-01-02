@@ -532,7 +532,7 @@ Elapsed since the preceding model-visible message: unavailable.",
               },
             },
             {
-              "description": "Save one lasting fact about the user or their projects as a memory card.",
+              "description": "Save one memory card, as soon as you notice a memory in what the user says. A memory is about the user and will still help in another conversation once this topic is over. Look for memories yourself: the user rarely asks for one, often mentions them in passing, and need not be asked for permission. Memories: facts about the user (preferences, devices, daily life, family), how the user wants you to work (a correction or complaint about your way of working counts), what the user decided to do, and the user's plans and appointments. Not memories: how the current task or its answer is put together, task progress, facts that can be looked up again, options still being considered, and your own suggestions that the user has not accepted. Judge the content, not the wording: "let's make it ten rows" is about the answer, while "let's go on Saturday" is a plan. Every memory needs the user's own words behind it: do not guess traits from the topic, and do not turn a request for this one answer into a lasting preference. If it is unclear whether something is a memory, it is not. What the user asks you to remember always is. Never save passwords, verification codes, or card or account numbers, even when asked. When a decision changes, save a new card that also names the old one, such as "The visit is on Sunday; it used to be Saturday."",
               "name": "memory_save",
               "parameters": {
                 "properties": {
@@ -541,7 +541,7 @@ Elapsed since the preceding model-visible message: unavailable.",
                     "type": "string",
                   },
                   "body": {
-                    "description": "The fact, in one sentence.",
+                    "description": "The fact, in one sentence that makes sense on its own.",
                     "type": "string",
                   },
                   "expiresInDays": {
@@ -560,7 +560,7 @@ Elapsed since the preceding model-visible message: unavailable.",
               },
             },
             {
-              "description": "Search memory cards and past conversations.",
+              "description": "Search memory cards and past conversations. When cards disagree, the one saved last holds.",
               "name": "memory_search",
               "parameters": {
                 "properties": {
@@ -1904,7 +1904,7 @@ Elapsed since the preceding model-visible message: unavailable.",
               },
             },
             {
-              "description": "Save one lasting fact about the user or their projects as a memory card.",
+              "description": "Save one memory card, as soon as you notice a memory in what the user says. A memory is about the user and will still help in another conversation once this topic is over. Look for memories yourself: the user rarely asks for one, often mentions them in passing, and need not be asked for permission. Memories: facts about the user (preferences, devices, daily life, family), how the user wants you to work (a correction or complaint about your way of working counts), what the user decided to do, and the user's plans and appointments. Not memories: how the current task or its answer is put together, task progress, facts that can be looked up again, options still being considered, and your own suggestions that the user has not accepted. Judge the content, not the wording: "let's make it ten rows" is about the answer, while "let's go on Saturday" is a plan. Every memory needs the user's own words behind it: do not guess traits from the topic, and do not turn a request for this one answer into a lasting preference. If it is unclear whether something is a memory, it is not. What the user asks you to remember always is. Never save passwords, verification codes, or card or account numbers, even when asked. When a decision changes, save a new card that also names the old one, such as "The visit is on Sunday; it used to be Saturday."",
               "name": "memory_save",
               "parameters": {
                 "properties": {
@@ -1913,7 +1913,7 @@ Elapsed since the preceding model-visible message: unavailable.",
                     "type": "string",
                   },
                   "body": {
-                    "description": "The fact, in one sentence.",
+                    "description": "The fact, in one sentence that makes sense on its own.",
                     "type": "string",
                   },
                   "expiresInDays": {
@@ -1932,7 +1932,7 @@ Elapsed since the preceding model-visible message: unavailable.",
               },
             },
             {
-              "description": "Search memory cards and past conversations.",
+              "description": "Search memory cards and past conversations. When cards disagree, the one saved last holds.",
               "name": "memory_search",
               "parameters": {
                 "properties": {
@@ -3119,7 +3119,7 @@ Only files under /workspace persist across sessions.",
           "name": "list_subagent_models",
         },
         {
-          "description": "Save one lasting fact about the user or their projects as a memory card.",
+          "description": "Save one memory card, as soon as you notice a memory in what the user says. A memory is about the user and will still help in another conversation once this topic is over. Look for memories yourself: the user rarely asks for one, often mentions them in passing, and need not be asked for permission. Memories: facts about the user (preferences, devices, daily life, family), how the user wants you to work (a correction or complaint about your way of working counts), what the user decided to do, and the user's plans and appointments. Not memories: how the current task or its answer is put together, task progress, facts that can be looked up again, options still being considered, and your own suggestions that the user has not accepted. Judge the content, not the wording: "let's make it ten rows" is about the answer, while "let's go on Saturday" is a plan. Every memory needs the user's own words behind it: do not guess traits from the topic, and do not turn a request for this one answer into a lasting preference. If it is unclear whether something is a memory, it is not. What the user asks you to remember always is. Never save passwords, verification codes, or card or account numbers, even when asked. When a decision changes, save a new card that also names the old one, such as "The visit is on Sunday; it used to be Saturday."",
           "input_schema": {
             "properties": {
               "aliases": {
@@ -3127,7 +3127,7 @@ Only files under /workspace persist across sessions.",
                 "type": "string",
               },
               "body": {
-                "description": "The fact, in one sentence.",
+                "description": "The fact, in one sentence that makes sense on its own.",
                 "type": "string",
               },
               "expiresInDays": {
@@ -3147,7 +3147,7 @@ Only files under /workspace persist across sessions.",
           "name": "memory_save",
         },
         {
-          "description": "Search memory cards and past conversations.",
+          "description": "Search memory cards and past conversations. When cards disagree, the one saved last holds.",
           "input_schema": {
             "properties": {
               "query": {
@@ -4031,7 +4031,7 @@ Only files under /workspace persist across sessions.",
           "name": "list_subagent_models",
         },
         {
-          "description": "Save one lasting fact about the user or their projects as a memory card.",
+          "description": "Save one memory card, as soon as you notice a memory in what the user says. A memory is about the user and will still help in another conversation once this topic is over. Look for memories yourself: the user rarely asks for one, often mentions them in passing, and need not be asked for permission. Memories: facts about the user (preferences, devices, daily life, family), how the user wants you to work (a correction or complaint about your way of working counts), what the user decided to do, and the user's plans and appointments. Not memories: how the current task or its answer is put together, task progress, facts that can be looked up again, options still being considered, and your own suggestions that the user has not accepted. Judge the content, not the wording: "let's make it ten rows" is about the answer, while "let's go on Saturday" is a plan. Every memory needs the user's own words behind it: do not guess traits from the topic, and do not turn a request for this one answer into a lasting preference. If it is unclear whether something is a memory, it is not. What the user asks you to remember always is. Never save passwords, verification codes, or card or account numbers, even when asked. When a decision changes, save a new card that also names the old one, such as "The visit is on Sunday; it used to be Saturday."",
           "input_schema": {
             "properties": {
               "aliases": {
@@ -4039,7 +4039,7 @@ Only files under /workspace persist across sessions.",
                 "type": "string",
               },
               "body": {
-                "description": "The fact, in one sentence.",
+                "description": "The fact, in one sentence that makes sense on its own.",
                 "type": "string",
               },
               "expiresInDays": {
@@ -4059,7 +4059,7 @@ Only files under /workspace persist across sessions.",
           "name": "memory_save",
         },
         {
-          "description": "Search memory cards and past conversations.",
+          "description": "Search memory cards and past conversations. When cards disagree, the one saved last holds.",
           "input_schema": {
             "properties": {
               "query": {

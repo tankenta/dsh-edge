@@ -7,6 +7,7 @@ import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import { BlockAssembler, type Message } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { EdgeConversations } from './edge-conversation.ts'
+import { MEMORY_RULE } from './edge-memory.ts'
 import { isSubagent } from './edge-subagent-roles.ts'
 import { EdgeToolResultPruner, missedTokens } from './edge-token-meter.ts'
 
@@ -25,29 +26,44 @@ const shareOf = (window: number): number => Math.min(0.8, COMPACT_AT_TOKENS / wi
 export const EDGE_COMPACTION_SETTINGS = { thresholdRatio: shareOf(1_048_576), retainTokens: KEEP_RECENT_TOKENS, compactionRetries: 0 }
 
 const INSTRUCTION = '[compaction] Summarize only the part of this conversation that follows <compacted-summary>. '
-  + 'Use no tools and write in the language of the conversation. Return only this JSON: '
-  + '{"toc":"2-3 lines: what was discussed and what was decided","facts":["one decision, condition, open item, or promise per entry, in one sentence, marked as decided, open, or hypothesis"]}'
+  + 'Use no tools, and write every string in the language the user writes in. Return only this JSON: '
+  + '{"toc":"2-3 lines: what was discussed and what was decided",'
+  + '"notes":["what you need to continue this conversation: one decision, condition, open item, or promise per entry, in one sentence, marked as decided, open, or hypothesis"],'
+  + '"memories":[{"fact":"one sentence that makes sense on its own, without this conversation","until":"YYYY-MM-DD, only for an appointment or event: its day"}]} '
+  + `Put each item in one list only. Most items are notes, and memories is often empty. Skip memories that memory_save already saved. ${MEMORY_RULE}`
 
 /** One conversation's table of contents and current state. Old entries are copied, never summarized again. */
 export function conversationState(storage: DurableObjectStorage, conversation: string): string {
   const entries = storage.sql.exec<{ id: number; body: string }>('SELECT id, body FROM (SELECT * FROM conversation_toc WHERE conversation = ? ORDER BY id DESC LIMIT 40) ORDER BY id', conversation).toArray()
-  // Cards from other conversations stay reachable through memory_search and the always-read summary.
+  // Working notes and memories alike: what the user decided here must survive too. Cards from other conversations stay reachable through memory_search and the always-read summary.
   const cards = storage.sql.exec<{ id: number; body: string }>('SELECT id, body FROM (SELECT * FROM memory_cards WHERE conversation = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY id DESC LIMIT 60) ORDER BY id', conversation, Date.now()).toArray()
   return `## Table of contents\n${entries.map(row => `${String(row.id)}. ${row.body}`).join('\n')}\n\n## Current facts\n${cards.map(row => `- ${row.body} [card ${String(row.id)}]`).join('\n')}`
 }
 
-interface Checkpoint { readonly seq: number; readonly conversation: string; readonly toc: string; readonly facts: readonly string[] }
+interface Checkpoint { readonly seq: number; readonly conversation: string; readonly toc: string; readonly notes: readonly string[]; readonly memories: readonly Memory[] }
+interface Memory { readonly fact: string; readonly expiresAt: number | null }
 
-function saveCheckpoint(storage: DurableObjectStorage, session: string, { seq, conversation, toc, facts }: Checkpoint): void {
+function saveCheckpoint(storage: DurableObjectStorage, session: string, { seq, conversation, toc, notes, memories }: Checkpoint): void {
   const sql = storage.sql
   const now = Date.now()
   sql.exec('INSERT INTO conversation_toc(conversation, session_id, at, body) VALUES (?,?,?,?)', conversation, session, now, toc)
-  for (const fact of facts) {
-    if (sql.exec('SELECT 1 FROM memory_cards WHERE conversation = ? AND body = ? LIMIT 1', conversation, fact).toArray().length > 0) continue
-    const { id } = sql.exec<{ id: number }>(`INSERT INTO memory_cards(body, conversation, source_session, source_seq, recorded_at) VALUES (?,?,?,?,?) RETURNING id`,
-      fact, conversation, session, seq, now).one()
-    sql.exec("INSERT INTO memory_cards_fts(rowid, body, aliases) VALUES (?,?,'')", id, fact)
+  const add = (body: string, note: 0 | 1, expiresAt: number | null): void => {
+    if (sql.exec('SELECT 1 FROM memory_cards WHERE conversation = ? AND body = ? LIMIT 1', conversation, body).toArray().length > 0) return
+    const { id } = sql.exec<{ id: number }>(`INSERT INTO memory_cards(body, conversation, source_session, source_seq, recorded_at, expires_at, working_note) VALUES (?,?,?,?,?,?,?) RETURNING id`,
+      body, conversation, session, seq, now, expiresAt, note).one()
+    // Notes are indexed too, so a rollback to the version before them finds the table as it left it.
+    sql.exec("INSERT INTO memory_cards_fts(rowid, body, aliases) VALUES (?,?,'')", id, body)
   }
+  for (const memory of memories) add(memory.fact, 0, memory.expiresAt)
+  for (const note of notes) add(note, 1, null)
+}
+
+/** Noon UTC on the last day, which is that same date in nearly every time zone. */
+function readMemory(value: unknown): Memory[] {
+  const { fact, until } = (value ?? {}) as { fact?: unknown; until?: unknown }
+  if (typeof fact !== 'string' || fact === '') return []
+  const expiresAt = typeof until === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(until) ? Date.parse(`${until}T12:00:00Z`) : NaN
+  return [{ fact, expiresAt: Number.isNaN(expiresAt) ? null : expiresAt }]
 }
 
 /** The state as it will read once saved. Nothing is kept: the compaction may still be rejected. */
@@ -154,10 +170,11 @@ export function createEdgeCompaction(storage: DurableObjectStorage) {
       })) assembler.push(chunk)
       const rawOutput = assembler.blocks()
       const text = rawOutput.flatMap(block => block.type === 'text' ? [block.text] : []).join('')
-      const parsed = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) as { toc?: unknown; facts?: unknown }
-      if (typeof parsed.toc !== 'string' || !Array.isArray(parsed.facts)) throw new Error('compaction output is not the requested JSON')
-      const facts = parsed.facts.filter((fact): fact is string => typeof fact === 'string')
-      const checkpoint = { seq: agent.session.seq, conversation: conversations.linkOf(agent.session.id).conversation, toc: parsed.toc, facts }
+      const parsed = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) as { toc?: unknown; notes?: unknown; memories?: unknown }
+      if (typeof parsed.toc !== 'string' || !Array.isArray(parsed.notes)) throw new Error('compaction output is not the requested JSON')
+      const notes = parsed.notes.filter((note): note is string => typeof note === 'string')
+      const memories = Array.isArray(parsed.memories) ? parsed.memories.flatMap(readMemory) : []
+      const checkpoint = { seq: agent.session.seq, conversation: conversations.linkOf(agent.session.id).conversation, toc: parsed.toc, notes, memories }
       const summary = previewState(storage, agent.session.id, checkpoint)
         + '\n\nFor details, find the original messages with memory_search and read them with conversation_read.'
       this.requireSmaller(input, [{ type: 'text', text: summary }])

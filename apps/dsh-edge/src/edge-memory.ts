@@ -9,6 +9,15 @@ export const name = 'edge-memory'
 export const inject = ['systemPrompt', 'tools', 'agents']
 export interface EdgeMemoryConfig { storage: DurableObjectStorage; roles: SubagentRoles }
 
+/** What belongs in memory, for both places that save a card: the memory_save tool and compaction. */
+export const MEMORY_RULE = 'A memory is about the user and will still help in another conversation once this topic is over. Look for memories yourself: the user rarely asks for one, often mentions them in passing, and need not be asked for permission. '
+  + 'Memories: facts about the user (preferences, devices, daily life, family), how the user wants you to work (a correction or complaint about your way of working counts), what the user decided to do, and the user\'s plans and appointments. '
+  + 'Not memories: how the current task or its answer is put together, task progress, facts that can be looked up again, options still being considered, and your own suggestions that the user has not accepted. '
+  + 'Judge the content, not the wording: "let\'s make it ten rows" is about the answer, while "let\'s go on Saturday" is a plan. '
+  + 'Every memory needs the user\'s own words behind it: do not guess traits from the topic, and do not turn a request for this one answer into a lasting preference. '
+  + 'If it is unclear whether something is a memory, it is not. What the user asks you to remember always is. '
+  + 'Never save passwords, verification codes, or card or account numbers, even when asked.'
+
 const SUMMARY_MAX_CHARS = 1_500
 const CARD_PAGE_SIZE = 50
 const CARD_SOURCE_MAX_CHARS = 300
@@ -32,7 +41,7 @@ export interface MemoryCard {
 
 /** Memory cards for the owner, newest first, expired ones included. */
 export function listMemoryCards({ sql }: DurableObjectStorage, before = Number.MAX_SAFE_INTEGER): { cards: MemoryCard[]; hasMore: boolean } {
-  const rows = sql.exec<CardRow>('SELECT * FROM memory_cards WHERE id < ? ORDER BY id DESC LIMIT ?', before, CARD_PAGE_SIZE + 1).toArray()
+  const rows = sql.exec<CardRow>('SELECT * FROM memory_cards WHERE id < ? AND working_note = 0 ORDER BY id DESC LIMIT ?', before, CARD_PAGE_SIZE + 1).toArray()
   const cards = rows.slice(0, CARD_PAGE_SIZE).map((row): MemoryCard => {
     const source = sql.exec<{ conversation: string; seq: number; body: string; at: number }>(
       "SELECT conversation, seq, body, at FROM memory_log WHERE session_id = ? AND seq <= ? AND role = 'user' ORDER BY seq DESC LIMIT 1", row.source_session, row.source_seq).toArray()[0]
@@ -115,6 +124,21 @@ export function deleteMemoryCard(storage: DurableObjectStorage, id: number): boo
   })
 }
 
+/**
+ * Compaction also keeps working notes: what one conversation needs in order to continue. They share the table with the
+ * memories but never reach the owner's list or memory_search. Before the column, compaction stored every fact as a
+ * memory; those rows carry the time of their table-of-contents entry, and become notes here.
+ */
+function addWorkingNotes(storage: DurableObjectStorage): void {
+  const { sql } = storage
+  if (sql.exec("SELECT 1 FROM pragma_table_info('memory_cards') WHERE name = 'working_note'").toArray().length > 0) return
+  storage.transactionSync(() => {
+    sql.exec('ALTER TABLE memory_cards ADD COLUMN working_note INTEGER NOT NULL DEFAULT 0')
+    if (sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'conversation_toc'").toArray().length === 0) return
+    sql.exec('UPDATE memory_cards SET working_note = 1 WHERE (source_session, recorded_at) IN (SELECT session_id, at FROM conversation_toc)')
+  })
+}
+
 /** No subagent writes to memory; only an analysis subagent reads it. */
 function requireOwner(agent: Agent | undefined): Agent {
   if (agent === undefined || isSubagent(agent)) throw new Error('Memory is not available to a subagent.')
@@ -137,6 +161,7 @@ export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void 
   // Memory is shared by every conversation; the column only records where a row came from.
   addConversationColumn(storage, 'memory_log', 'session_id')
   addConversationColumn(storage, 'memory_cards', 'source_session')
+  addWorkingNotes(storage)
   sql.exec('CREATE INDEX IF NOT EXISTS memory_log_recent ON memory_log(conversation, at, seq)')
   const conversations = new EdgeConversations(storage)
   // unicode61 cannot match Japanese substrings; trigram can from three characters up.
@@ -173,9 +198,9 @@ export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void 
   // Layer 2: cards.
   ctx.tools.register(defineTool({
     name: 'memory_save',
-    description: 'Save one lasting fact about the user or their projects as a memory card.',
+    description: `Save one memory card, as soon as you notice a memory in what the user says. ${MEMORY_RULE} When a decision changes, save a new card that also names the old one, such as "The visit is on Sunday; it used to be Saturday."`,
     parameters: {
-      body: { type: 'string', required: true, description: 'The fact, in one sentence.' },
+      body: { type: 'string', required: true, description: 'The fact, in one sentence that makes sense on its own.' },
       aliases: { type: 'string', description: 'Other names for the things mentioned, space separated.' },
       pinned: { type: 'boolean', description: 'Always show this card at the start of a conversation.' },
       expiresInDays: { type: 'number', description: 'Days until the fact stops being valid.' },
@@ -196,7 +221,7 @@ export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void 
   }))
   ctx.tools.register(defineTool({
     name: 'memory_search',
-    description: 'Search memory cards and past conversations.',
+    description: 'Search memory cards and past conversations. When cards disagree, the one saved last holds.',
     parameters: { query: { type: 'string', required: true, description: 'Words to look for.' } },
     output: { schema: { type: 'object', additionalProperties: false, properties: { hits: { type: 'array', required: true, items: { type: 'string' } } } },
       render: (_args, value) => [{ type: 'text', text: value.hits.length === 0 ? 'no memory found' : value.hits.join('\n') }] },
@@ -204,7 +229,7 @@ export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void 
       requireReader(exec.agent)
       const query = args.query.trim()
       if (query === '') return { hits: [] }
-      const live = '(c.expires_at IS NULL OR c.expires_at > ?)'
+      const live = 'c.working_note = 0 AND (c.expires_at IS NULL OR c.expires_at > ?)'
       // Trigram needs three characters; LIKE is capped at 50 bytes in DO, so shorter words use instr.
       const cards = Array.from(query).length >= 3
         ? sql.exec<CardRow>(`SELECT c.* FROM memory_cards_fts f JOIN memory_cards c ON c.id = f.rowid WHERE memory_cards_fts MATCH ? AND ${live} ORDER BY f.rank LIMIT 10`,
@@ -212,7 +237,7 @@ export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void 
         : sql.exec<CardRow>(`SELECT c.* FROM memory_cards c WHERE instr(c.body || ' ' || c.aliases, ?) > 0 AND ${live} LIMIT 10`, query, Date.now()).toArray()
       const raw = sql.exec<{ conversation: string; session_id: string; seq: number; body: string }>('SELECT conversation, session_id, seq, body FROM memory_log WHERE instr(body, ?) > 0 ORDER BY at DESC LIMIT 5', query).toArray()
       return { hits: [
-        ...cards.map(card => `[card ${String(card.id)}] ${card.body} (source: ${card.source_session}#${String(card.source_seq)}, conversation ${card.conversation})`),
+        ...cards.map(card => `[card ${String(card.id)}] ${card.body} (source: ${card.source_session}#${String(card.source_seq)}, conversation ${card.conversation}, saved ${new Date(card.recorded_at).toISOString().slice(0, 10)})`),
         ...raw.map(row => `[original ${row.session_id}#${String(row.seq)}] (conversation ${row.conversation}) ${row.body.slice(0, 300)}`),
       ] }
     },

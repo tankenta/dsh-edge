@@ -46,4 +46,19 @@ describe('Edge memory', () => {
     host.emit('session/event', research.session, userMessage('from a page', 2))
     expect(await host.call('memory_search', { query: 'from a page' }, main)).toEqual({ hits: [] })
   })
+
+  it('lists cards with the message they came from, and forgets a deleted card everywhere', async () => {
+    const { host } = open()
+    const storage = host.storage as never
+    host.emit('session/event', main.session, userMessage('Remember that the dentist is on Tuesday.', 1))
+    for (let index = 0; index < 51; index += 1) await host.call('memory_save', { body: `Fact ${String(index)}.`, pinned: index === 50 }, main)
+    const first = EdgeMemory.listMemoryCards(storage)
+    expect([first.cards.length, first.hasMore]).toEqual([50, true])
+    expect(first.cards[0]).toMatchObject({ body: 'Fact 50.', pinned: true, expiresAt: null, source: { conversation: 'main', session: 'main', seq: 1, body: 'Remember that the dentist is on Tuesday.' } })
+    const last = EdgeMemory.listMemoryCards(storage, first.cards.at(-1)!.id)
+    expect([last.cards.map(card => card.body), last.hasMore]).toEqual([['Fact 0.'], false])
+    expect([EdgeMemory.deleteMemoryCard(storage, first.cards[0]!.id), EdgeMemory.deleteMemoryCard(storage, first.cards[0]!.id)]).toEqual([true, false])
+    expect(await host.call('memory_search', { query: 'Fact 50' }, main)).toEqual({ hits: [] })
+    expect(host.contextText(main)).toBe('')
+  })
 })

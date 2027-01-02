@@ -2,5 +2,5 @@
 # last confirmed-consistent state. Both languages carry equal authority.
 # After editing either side, update both and re-record every pair with:
 #   pnpm run doc-pairs -- --write
-README.md: 69273ab0105de5f65b9fa9a9755b93270aa9daf2
-README.zh.md: 9829b67fb3e114ff002eb7a84bfb96cdd43d8f29
+README.md: b151e2c5efac1d3416d3fefbab84ced2e83922f6
+README.zh.md: 53f1d3d8a5ba07fb6350a988051d644361b7a6aa

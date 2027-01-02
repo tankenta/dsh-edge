@@ -10,6 +10,41 @@ export const inject = ['systemPrompt', 'tools', 'agents']
 export interface EdgeMemoryConfig { storage: DurableObjectStorage; roles: SubagentRoles }
 
 const SUMMARY_MAX_CHARS = 1_500
+const CARD_PAGE_SIZE = 50
+const CARD_SOURCE_MAX_CHARS = 300
+
+export interface MemoryCard {
+  id: number
+  body: string
+  aliases: string
+  pinned: boolean
+  recordedAt: number
+  expiresAt: number | null
+  /** The user's message the card was saved after, shortened. Absent when the log does not have it. */
+  source?: { conversation: string; session: string; seq: number; body: string; at: number }
+}
+
+/** Memory cards for the owner, newest first, expired ones included. */
+export function listMemoryCards({ sql }: DurableObjectStorage, before = Number.MAX_SAFE_INTEGER): { cards: MemoryCard[]; hasMore: boolean } {
+  const rows = sql.exec<CardRow>('SELECT * FROM memory_cards WHERE id < ? ORDER BY id DESC LIMIT ?', before, CARD_PAGE_SIZE + 1).toArray()
+  const cards = rows.slice(0, CARD_PAGE_SIZE).map((row): MemoryCard => {
+    const source = sql.exec<{ conversation: string; seq: number; body: string; at: number }>(
+      "SELECT conversation, seq, body, at FROM memory_log WHERE session_id = ? AND seq <= ? AND role = 'user' ORDER BY seq DESC LIMIT 1", row.source_session, row.source_seq).toArray()[0]
+    return {
+      id: row.id, body: row.body, aliases: row.aliases, pinned: row.pinned === 1, recordedAt: row.recorded_at, expiresAt: row.expires_at,
+      ...source === undefined ? {} : { source: { ...source, session: row.source_session, body: Array.from(source.body).slice(0, CARD_SOURCE_MAX_CHARS).join('') } },
+    }
+  })
+  return { cards, hasMore: rows.length > CARD_PAGE_SIZE }
+}
+
+/** Delete one card. The conversation it came from stays in the log. */
+export function deleteMemoryCard(storage: DurableObjectStorage, id: number): boolean {
+  return storage.transactionSync(() => {
+    storage.sql.exec('DELETE FROM memory_cards_fts WHERE rowid = ?', id)
+    return storage.sql.exec('DELETE FROM memory_cards WHERE id = ? RETURNING id', id).toArray().length > 0
+  })
+}
 
 /** No subagent writes to memory; only an analysis subagent reads it. */
 function requireOwner(agent: Agent | undefined): Agent {
@@ -17,7 +52,7 @@ function requireOwner(agent: Agent | undefined): Agent {
   return agent
 }
 
-type CardRow = { id: number; body: string; source_session: string; conversation: string; source_seq: number; recorded_at: number } & Record<string, SqlStorageValue>
+type CardRow = { id: number; body: string; aliases: string; pinned: number; expires_at: number | null; source_session: string; conversation: string; source_seq: number; recorded_at: number } & Record<string, SqlStorageValue>
 
 export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void {
   const requireReader = (agent: Agent | undefined): void => {

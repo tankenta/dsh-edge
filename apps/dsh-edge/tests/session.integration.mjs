@@ -3110,6 +3110,12 @@ try {
   assert.equal(prompted.body.result?.ok, true, JSON.stringify(prompted.body))
   assert.equal(await until('the panel-prompted child write', () => workspaceFile(childFile(childId, 'four'))), 'four')
   const jobs = async () => (await (await request('/api/jobs')).json()).jobs
+  // The compaction above saved a card, which the owner can read and delete.
+  const memories = await (await request('/api/memory-cards')).json()
+  assert.deepEqual([memories.cards[0]?.body, memories.hasMore], ['decided: compact fixture fact', false], JSON.stringify(memories))
+  const forget = async id => await (await request(`/api/memory-cards?id=${id}`, { method: 'DELETE' })).json()
+  assert.deepEqual([await forget(memories.cards[0].id), await forget(memories.cards[0].id)], [{ deleted: true }, { deleted: false }])
+  assert.equal((await request('/api/memory-cards?id=x', { method: 'DELETE' })).status, 400)
   // interrupt_agent stops a running child's turn and keeps the child.
   const slowed = resultOf(await turn(bgParent, `slow-message subagent ${childId}`), 'call_bg_slow')
   assert.equal(slowed?.data.message.isError, false, toolResultText(slowed))

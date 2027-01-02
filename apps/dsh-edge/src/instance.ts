@@ -122,6 +122,7 @@ import {
 } from './edge-attachment-store.ts'
 
 import { JOB_MAX_ATTEMPTS } from './edge-jobs.ts'
+import { deleteMemoryCard, listMemoryCards } from './edge-memory.ts'
 import { MainSessionQueue, SteeringAdmissions, MAIN_WAKE_MS, MAIN_RUN_TIMEOUT_MS, type MainInput } from './main-session-queue.ts'
 
 const EDGE_WORKSPACE_PATH = '/workspace'
@@ -591,6 +592,16 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
         const stopped = (body.stop as string[]).filter(id => this.sessions.jobs!.stop(id))
         this.jobsChanged()
         return jsonResponse({ stopped })
+      }
+      if (url.pathname === '/api/memory-cards') {
+        const number = (name: string): number | undefined => {
+          const value = url.searchParams.get(name)
+          return value !== null && /^[1-9]\d{0,14}$/u.test(value) ? Number(value) : undefined
+        }
+        if (request.method === 'GET') return jsonResponse(listMemoryCards(this.ctx.storage, number('before')))
+        const id = number('id')
+        if (request.method !== 'DELETE' || id === undefined) return jsonResponse({ error: 'use GET, or DELETE with a card id' }, 400)
+        return jsonResponse({ deleted: deleteMemoryCard(this.ctx.storage, id) })
       }
       if (url.pathname === '/api/tool-settings') {
         if (request.method === 'GET') return jsonResponse(await this.sessions.getToolSettings())

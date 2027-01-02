@@ -122,7 +122,7 @@ import {
 } from './edge-attachment-store.ts'
 
 import { JOB_MAX_ATTEMPTS } from './edge-jobs.ts'
-import { deleteMemoryCard, listMemoryCards } from './edge-memory.ts'
+import { deleteMemoryCard, listMemoryCards, searchMessages } from './edge-memory.ts'
 import { MainSessionQueue, SteeringAdmissions, MAIN_WAKE_MS, MAIN_RUN_TIMEOUT_MS, type MainInput } from './main-session-queue.ts'
 
 const EDGE_WORKSPACE_PATH = '/workspace'
@@ -602,6 +602,17 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
         const id = number('id')
         if (request.method !== 'DELETE' || id === undefined) return jsonResponse({ error: 'use GET, or DELETE with a card id' }, 400)
         return jsonResponse({ deleted: deleteMemoryCard(this.ctx.storage, id) })
+      }
+      if (url.pathname === '/api/messages' && request.method === 'GET') {
+        const query = url.searchParams
+        const conversation = query.get('conversation') ?? ''
+        const words = query.get('words') ?? ''
+        const cursor = query.get('cursor')
+        const [from, to] = ['from', 'to'].map(name => query.has(name) ? Number(query.get(name)) : undefined)
+        if (conversation === '' || words.length > 200 || [from, to].some(time => time !== undefined && !Number.isSafeInteger(time)) || cursor !== null && !/^\d{1,15}\.\d{1,15}$/u.test(cursor)) {
+          return jsonResponse({ error: 'use conversation, words, from and to in milliseconds, and the cursor of the page before' }, 400)
+        }
+        return jsonResponse(searchMessages(this.ctx.storage, this.sessions.conversations!, { conversation, words, from, to, ...cursor === null ? {} : { cursor } }))
       }
       if (url.pathname === '/api/tool-settings') {
         if (request.method === 'GET') return jsonResponse(await this.sessions.getToolSettings())

@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { addConversationColumn, EdgeConversations } from './edge-conversation.ts'
+import { addConversationColumn, EdgeConversations, type SessionLink } from './edge-conversation.ts'
 import { isSubagent, type SubagentRoles } from './edge-subagent-roles.ts'
 
 export const name = 'edge-memory'
@@ -12,6 +12,12 @@ export interface EdgeMemoryConfig { storage: DurableObjectStorage; roles: Subage
 const SUMMARY_MAX_CHARS = 1_500
 const CARD_PAGE_SIZE = 50
 const CARD_SOURCE_MAX_CHARS = 300
+const SEARCH_PAGE_SIZE = 20
+const SEARCH_MAX_ROWS = 3_000
+const SEARCH_MAX_CHARS = 4_000_000
+const HIT_EXCERPT_CHARS = 160
+const HIT_LEAD_CHARS = 40
+const HIT_MESSAGES_AFTER = 15
 
 export interface MemoryCard {
   id: number
@@ -38,6 +44,69 @@ export function listMemoryCards({ sql }: DurableObjectStorage, before = Number.M
   return { cards, hasMore: rows.length > CARD_PAGE_SIZE }
 }
 
+export interface MessageHit {
+  /** Position in the visible conversation. */
+  seq: number
+  role: 'user' | 'assistant'
+  at: number
+  /** The message around the first match. */
+  excerpt: string
+  /** A history page that ends before this position shows the message with what was said after it. */
+  until: number
+}
+export interface MessageQuery {
+  conversation: string
+  /** Every word must appear. Letter case and character width do not matter. */
+  words: string
+  from: number | undefined
+  to: number | undefined
+  /** Where the page before this one stopped. */
+  cursor?: string
+}
+
+const folded = (text: string): string => text.normalize('NFKC').toLowerCase()
+
+function excerptOf(body: string, word: string | undefined): string {
+  // Folding can change lengths, so look in the original first and use the folded place only as an estimate.
+  const exact = word === undefined ? 0 : body.toLowerCase().indexOf(word)
+  const found = exact >= 0 ? exact : folded(body).indexOf(word!)
+  const start = Math.max(0, found - HIT_LEAD_CHARS)
+  const text = body.slice(start, start + HIT_EXCERPT_CHARS).toWellFormed()
+  return `${start > 0 ? '…' : ''}${text}${start + HIT_EXCERPT_CHARS < body.length ? '…' : ''}`
+}
+
+/**
+ * Messages of one conversation, newest first, across every session it has had. One call reads a bounded number of
+ * messages, so a page can be short, or empty, while `cursor` still points at older ones.
+ */
+export function searchMessages({ sql }: DurableObjectStorage, conversations: EdgeConversations, query: MessageQuery): { hits: MessageHit[]; cursor?: string } {
+  const words = folded(query.words).split(/\s+/u).filter(word => word !== '')
+  const [at = Number.MAX_SAFE_INTEGER, seq = Number.MAX_SAFE_INTEGER] = query.cursor?.split('.').map(Number) ?? []
+  const links = new Map<string, SessionLink>()
+  const visibleSeq = (session: string, local: number): number => {
+    const link = links.get(session) ?? conversations.linkOf(session)
+    links.set(session, link)
+    return conversations.toLogical(link, local)
+  }
+  const hits: MessageHit[] = []
+  let read = 0
+  let chars = 0
+  for (const row of sql.exec<LogRow>(`SELECT session_id, seq, role, body, at FROM memory_log
+    WHERE conversation = ? AND (at, seq) < (?, ?) AND at >= ? AND at < ? ORDER BY at DESC, seq DESC LIMIT ?`,
+  query.conversation, at, seq, query.from ?? 0, query.to ?? Number.MAX_SAFE_INTEGER, SEARCH_MAX_ROWS + 1)) {
+    const text = folded(row.body)
+    read += 1
+    chars += text.length
+    if (words.every(word => text.includes(word))) {
+      const later = sql.exec<{ session_id: string; seq: number }>('SELECT session_id, seq FROM memory_log WHERE conversation = ? AND (at, seq) > (?, ?) ORDER BY at, seq LIMIT ?',
+        query.conversation, row.at, row.seq, HIT_MESSAGES_AFTER).toArray().at(-1) ?? row
+      hits.push({ seq: visibleSeq(row.session_id, row.seq), role: row.role, at: row.at, excerpt: excerptOf(row.body, words[0]), until: visibleSeq(later.session_id, later.seq) + 1 })
+    }
+    if (hits.length === SEARCH_PAGE_SIZE || read === SEARCH_MAX_ROWS || chars >= SEARCH_MAX_CHARS) return { hits, cursor: `${String(row.at)}.${String(row.seq)}` }
+  }
+  return { hits }
+}
+
 /** Delete one card. The conversation it came from stays in the log. */
 export function deleteMemoryCard(storage: DurableObjectStorage, id: number): boolean {
   return storage.transactionSync(() => {
@@ -52,6 +121,7 @@ function requireOwner(agent: Agent | undefined): Agent {
   return agent
 }
 
+type LogRow = { session_id: string; seq: number; role: 'user' | 'assistant'; body: string; at: number } & Record<string, SqlStorageValue>
 type CardRow = { id: number; body: string; aliases: string; pinned: number; expires_at: number | null; source_session: string; conversation: string; source_seq: number; recorded_at: number } & Record<string, SqlStorageValue>
 
 export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void {

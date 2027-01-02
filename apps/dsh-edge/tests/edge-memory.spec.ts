@@ -79,7 +79,7 @@ describe('Edge memory', () => {
     expect(second.cursor).toBeUndefined()
   })
 
-  it('turns the facts compaction stored as memories into working notes once, and hides them', async () => {
+  it('deletes the cards compaction stored before working notes had their own table, once', async () => {
     const host = pluginHost()
     const { sql } = host.storage
     sql.exec('CREATE TABLE conversation_toc (id INTEGER PRIMARY KEY, conversation TEXT NOT NULL, session_id TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL)')
@@ -92,7 +92,8 @@ describe('Edge memory', () => {
     const shown = () => EdgeMemory.listMemoryCards(host.storage as never).cards.map(card => card.body)
     expect(shown()).toEqual(['Ten pens', 'Likes ten-pin bowling'])
     expect(await host.call('memory_search', { query: 'en' }, main)).toMatchObject({ hits: [expect.stringContaining('bowling'), expect.stringContaining('pens')] })
-    sql.exec('UPDATE memory_cards SET working_note = 0')
+    // A card that compaction writes from now on also carries the time of its contents entry, and must survive a restart.
+    sql.exec("INSERT INTO memory_cards(body, source_session, source_seq, recorded_at, conversation) VALUES ('Works nights', 'main', 2, 10, 'main')")
     start()
     expect(shown()).toHaveLength(3)
   })
@@ -105,8 +106,7 @@ describe('Edge memory', () => {
     expect(await host.call('memory_search', { query: 'The visit' }, main)).toMatchObject({ hits: [expect.stringContaining('[card 2]')] })
     expect(host.contextText(main)).toBe('What you remember about the user:\n- The visit is on Sunday; it used to be Saturday.\n')
     await saved('Over.', { expiresInDays: -1 })
-    host.storage.sql.exec("INSERT INTO memory_cards(body, source_session, source_seq, recorded_at, working_note) VALUES ('Ten rows.', 'main', 1, 1, 1)")
-    for (const replaces of [1, 3, 4, 99]) await expect(saved('Lost?', { replaces })).rejects.toThrow('Nothing was saved')
+    for (const replaces of [1, 3, 99]) await expect(saved('Lost?', { replaces })).rejects.toThrow('Nothing was saved')
     const { cards } = EdgeMemory.listMemoryCards(host.storage as never)
     expect(cards.map(card => [card.id, card.expiresAt !== null && card.expiresAt <= Date.now()])).toEqual([[3, true], [2, false], [1, true]])
   })

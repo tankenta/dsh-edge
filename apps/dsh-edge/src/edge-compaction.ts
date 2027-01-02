@@ -34,12 +34,21 @@ ${MEMORY_CARD_RULE}
 
 What does not become a memory card but is needed to continue this conversation goes into working_notes. Information that could be used to impersonate or defraud the user goes nowhere, not even into toc or working_notes. Put each item in one list only. Skip memory cards that memory_save already saved. memory_cards may be empty.`
 
+/** How many of the newest notes and cards the state holds. Starting values, not measured. */
+const STATE_NOTES = 60
+const STATE_CARDS = 30
+
 /** One conversation's table of contents and current state. Old entries are copied, never summarized again. */
 export function conversationState(storage: DurableObjectStorage, conversation: string): string {
   const entries = storage.sql.exec<{ id: number; body: string }>('SELECT id, body FROM (SELECT * FROM conversation_toc WHERE conversation = ? ORDER BY id DESC LIMIT 40) ORDER BY id', conversation).toArray()
-  // Working notes and memory cards alike: what the user decided here must survive too. Cards from other conversations stay reachable through memory_search and the always-read summary.
-  const cards = storage.sql.exec<{ id: number; body: string }>('SELECT id, body FROM (SELECT * FROM memory_cards WHERE conversation = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY id DESC LIMIT 60) ORDER BY id', conversation, Date.now()).toArray()
-  return `## Table of contents\n${entries.map(row => `${String(row.id)}. ${row.body}`).join('\n')}\n\n## Current facts\n${cards.map(row => `- ${row.body} [card ${String(row.id)}]`).join('\n')}`
+  const notes = storage.sql.exec<{ body: string }>('SELECT body FROM (SELECT * FROM working_notes WHERE conversation = ? ORDER BY id DESC LIMIT ?) ORDER BY id', conversation, STATE_NOTES).toArray()
+  // Cards from other conversations stay reachable through memory_search and the always-read summary.
+  const cards = storage.sql.exec<{ id: number; body: string }>('SELECT id, body FROM (SELECT * FROM memory_cards WHERE conversation = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY id DESC LIMIT ?) ORDER BY id', conversation, Date.now(), STATE_CARDS).toArray()
+  return [
+    `## Table of contents\n${entries.map(row => `${String(row.id)}. ${row.body}`).join('\n')}`,
+    `## Working notes\n${notes.map(row => `- ${row.body}`).join('\n')}`,
+    `## Memory cards\n${cards.map(row => `- ${row.body} [card ${String(row.id)}]`).join('\n')}`,
+  ].join('\n\n')
 }
 
 export interface Checkpoint { readonly seq: number; readonly conversation: string; readonly toc: string; readonly notes: readonly string[]; readonly cards: readonly NewCard[] }
@@ -49,17 +58,17 @@ export function saveCheckpoint(storage: DurableObjectStorage, session: string, {
   const sql = storage.sql
   const now = Date.now()
   sql.exec('INSERT INTO conversation_toc(conversation, session_id, at, body) VALUES (?,?,?,?)', conversation, session, now, toc)
-  const add = (body: string, note: 0 | 1, expiresAt: number | null, replaces?: number): void => {
-    if (sql.exec('SELECT 1 FROM memory_cards WHERE conversation = ? AND body = ? AND (expires_at IS NULL OR expires_at > ?) LIMIT 1', conversation, body, now).toArray().length > 0) return
+  for (const { text, expiresAt, replaces } of cards) {
+    if (sql.exec('SELECT 1 FROM memory_cards WHERE conversation = ? AND body = ? AND (expires_at IS NULL OR expires_at > ?) LIMIT 1', conversation, text, now).toArray().length > 0) continue
     // A wrong number costs only the link to the older card, never the new card.
     const replaced = replaces === undefined ? undefined : retireMemoryCard(storage, replaces, now)
-    const { id } = sql.exec<{ id: number }>(`INSERT INTO memory_cards(body, pinned, conversation, source_session, source_seq, recorded_at, expires_at, working_note) VALUES (?,?,?,?,?,?,?,?) RETURNING id`,
-      body, replaced?.pinned === true ? 1 : 0, conversation, session, seq, now, expiresAt, note).one()
-    // Notes are indexed too, so a rollback to the version before them finds the table as it left it.
-    sql.exec("INSERT INTO memory_cards_fts(rowid, body, aliases) VALUES (?,?,'')", id, body)
+    const { id } = sql.exec<{ id: number }>('INSERT INTO memory_cards(body, pinned, conversation, source_session, source_seq, recorded_at, expires_at) VALUES (?,?,?,?,?,?,?) RETURNING id',
+      text, replaced?.pinned === true ? 1 : 0, conversation, session, seq, now, expiresAt).one()
+    sql.exec("INSERT INTO memory_cards_fts(rowid, body, aliases) VALUES (?,?,'')", id, text)
   }
-  for (const card of cards) add(card.text, 0, card.expiresAt, card.replaces)
-  for (const note of notes) add(note, 1, null)
+  for (const note of notes) {
+    sql.exec('INSERT INTO working_notes(conversation, body, recorded_at) SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM working_notes WHERE conversation = ?1 AND body = ?2)', conversation, note, now)
+  }
 }
 
 /** Noon UTC on the last day, which is that same date in nearly every time zone. */

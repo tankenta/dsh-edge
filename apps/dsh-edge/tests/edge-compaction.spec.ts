@@ -16,7 +16,8 @@ describe('Edge compaction', () => {
     for (const [conversation, body, expires] of [['a', 'kept', null], ['a', 'expired', 1], ['b', 'elsewhere', null]] as const) {
       storage.sql.exec("INSERT INTO memory_cards(body, conversation, source_session, source_seq, recorded_at, expires_at) VALUES (?, ?, 's', 1, 1, ?)", body, conversation, expires)
     }
-    expect(conversationState(storage as never, 'a')).toBe('## Table of contents\n1. first\n3. second\n\n## Current facts\n- kept [card 1]')
+    storage.sql.exec("INSERT INTO working_notes(conversation, body, recorded_at) VALUES ('a', 'to do', 1), ('b', 'not here', 1)")
+    expect(conversationState(storage as never, 'a')).toBe('## Table of contents\n1. first\n3. second\n\n## Working notes\n- to do\n\n## Memory cards\n- kept [card 1]')
   })
 
   it('saves notes and cards apart, and replaces only current memory cards', () => {
@@ -24,17 +25,21 @@ describe('Edge compaction', () => {
     EdgeMemory.apply(ctx, { storage: storage as never, roles: new SubagentRoles(storage as never) })
     createEdgeCompaction(storage as never)
     const save = (notes: string[], ...cards: object[]): void => saveCheckpoint(storage as never, 's', { seq: 1, conversation: 'a', toc: 'x', notes, cards: cards.flatMap(readCard) })
-    const live = (): string[] => conversationState(storage as never, 'a').split('## Current facts\n')[1]!.split('\n')
+    const notes = (): string => conversationState(storage as never, 'a').split('## Working notes\n')[1]!.split('\n\n## Memory cards')[0]!
     const shown = () => EdgeMemory.listMemoryCards(storage as never).cards.filter(card => card.expiresAt === null || card.expiresAt > Date.now()).map(card => card.body)
     save(['Ten rows.'], { text: 'Visit on Saturday.', until: '2999-01-02' }, { text: 7 })
-    expect(live()).toEqual(['- Visit on Saturday. [card 1]', '- Ten rows. [card 2]'])
+    expect(notes()).toBe('- Ten rows.')
     expect(EdgeMemory.listMemoryCards(storage as never).cards).toMatchObject([{ body: 'Visit on Saturday.', expiresAt: Date.parse('2999-01-02T12:00:00Z') }])
     save([], { text: 'Visit on Sunday.', until: 'soon', replaces: '1' })
     expect(shown()).toEqual(['Visit on Sunday.'])
-    // Back to the first wording: the expired card does not block it. A note, an unknown number, and an expired card stay as they are.
-    save([], { text: 'Visit on Saturday.', replaces: 3 }, { text: 'Likes peaches.', replaces: 2 }, { text: 'Has a Mac.', replaces: 99 }, { text: 'Works nights.', replaces: 1 })
-    expect(shown()).toEqual(['Works nights.', 'Has a Mac.', 'Likes peaches.', 'Visit on Saturday.'])
-    expect(live()).toContain('- Ten rows. [card 2]')
+    // Back to the first wording: the expired card does not block it. An unknown number and an expired card stay as they are.
+    save([], { text: 'Visit on Saturday.', replaces: 2 }, { text: 'Has a Mac.', replaces: 99 }, { text: 'Works nights.', replaces: 1 })
+    expect(shown()).toEqual(['Works nights.', 'Has a Mac.', 'Visit on Saturday.'])
+    // The same words as a note do not keep a card from being saved, and notes are not repeated.
+    save(['Ten rows.', 'Likes peaches.'])
+    save([], { text: 'Likes peaches.' })
+    expect(shown()[0]).toBe('Likes peaches.')
+    expect(notes()).toBe('- Ten rows.\n- Likes peaches.')
   })
 
   it('corrects the token estimate for Japanese and leaves ASCII alone', () => {

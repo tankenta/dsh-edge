@@ -50,7 +50,7 @@ export interface MemoryCard {
 
 /** Memory cards for the owner, newest first, expired ones included. */
 export function listMemoryCards({ sql }: DurableObjectStorage, before = Number.MAX_SAFE_INTEGER): { cards: MemoryCard[]; hasMore: boolean } {
-  const rows = sql.exec<CardRow>('SELECT * FROM memory_cards WHERE id < ? AND working_note = 0 ORDER BY id DESC LIMIT ?', before, CARD_PAGE_SIZE + 1).toArray()
+  const rows = sql.exec<CardRow>('SELECT * FROM memory_cards WHERE id < ? ORDER BY id DESC LIMIT ?', before, CARD_PAGE_SIZE + 1).toArray()
   const cards = rows.slice(0, CARD_PAGE_SIZE).map((row): MemoryCard => {
     const source = sql.exec<{ conversation: string; seq: number; body: string; at: number }>(
       "SELECT conversation, seq, body, at FROM memory_log WHERE session_id = ? AND seq <= ? AND role = 'user' ORDER BY seq DESC LIMIT 1", row.source_session, row.source_seq).toArray()[0]
@@ -134,26 +134,28 @@ export function deleteMemoryCard(storage: DurableObjectStorage, id: number): boo
 }
 
 /**
- * Compaction also keeps working notes: what one conversation needs in order to continue. They share the table with the
- * memories but never reach the owner's list or memory_search. Before the column, compaction stored every fact as a
- * memory; those rows carry the time of their table-of-contents entry, and become notes here.
+ * Working notes are what one conversation needs in order to continue; only its compaction summary shows them. Before
+ * this table, compaction stored them as memory cards. Delete those once: they carry the time of their contents entry.
  */
-function addWorkingNotes(storage: DurableObjectStorage): void {
+function createWorkingNotes(storage: DurableObjectStorage): void {
   const { sql } = storage
-  if (sql.exec("SELECT 1 FROM pragma_table_info('memory_cards') WHERE name = 'working_note'").toArray().length > 0) return
+  const exists = (table: string): boolean => sql.exec('SELECT 1 FROM sqlite_master WHERE name = ?', table).toArray().length > 0
+  if (exists('working_notes')) return
   storage.transactionSync(() => {
-    sql.exec('ALTER TABLE memory_cards ADD COLUMN working_note INTEGER NOT NULL DEFAULT 0')
-    if (sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'conversation_toc'").toArray().length === 0) return
-    sql.exec('UPDATE memory_cards SET working_note = 1 WHERE (source_session, recorded_at) IN (SELECT session_id, at FROM conversation_toc)')
+    sql.exec('CREATE TABLE working_notes (id INTEGER PRIMARY KEY, conversation TEXT NOT NULL, body TEXT NOT NULL, recorded_at INTEGER NOT NULL)')
+    if (!exists('conversation_toc')) return
+    const old = 'SELECT id FROM memory_cards WHERE (source_session, recorded_at) IN (SELECT session_id, at FROM conversation_toc)'
+    sql.exec(`DELETE FROM memory_cards_fts WHERE rowid IN (${old})`)
+    sql.exec(`DELETE FROM memory_cards WHERE id IN (${old})`)
   })
 }
 
 /**
  * End a memory card that a new one replaces, and keep it, expired, as the older version. Returns undefined, and
- * changes nothing, when the number is not a current memory card: unknown, already expired, or a working note.
+ * changes nothing, when the number is not a current memory card: unknown or already expired.
  */
 export function retireMemoryCard({ sql }: DurableObjectStorage, id: number, now: number): { pinned: boolean } | undefined {
-  const row = sql.exec<{ pinned: number }>('UPDATE memory_cards SET expires_at = ? WHERE id = ? AND working_note = 0 AND (expires_at IS NULL OR expires_at > ?) RETURNING pinned', now, id, now).toArray()[0]
+  const row = sql.exec<{ pinned: number }>('UPDATE memory_cards SET expires_at = ? WHERE id = ? AND (expires_at IS NULL OR expires_at > ?) RETURNING pinned', now, id, now).toArray()[0]
   return row === undefined ? undefined : { pinned: row.pinned === 1 }
 }
 
@@ -179,11 +181,11 @@ export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void 
   // Memory is shared by every conversation; the column only records where a row came from.
   addConversationColumn(storage, 'memory_log', 'session_id')
   addConversationColumn(storage, 'memory_cards', 'source_session')
-  addWorkingNotes(storage)
   sql.exec('CREATE INDEX IF NOT EXISTS memory_log_recent ON memory_log(conversation, at, seq)')
   const conversations = new EdgeConversations(storage)
   // unicode61 cannot match Japanese substrings; trigram can from three characters up.
   sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS memory_cards_fts USING fts5(body, aliases, tokenize='trigram')")
+  createWorkingNotes(storage)
 
   // Layer 1: the untouched originals.
   ctx.on('session/event', (session, event) => {
@@ -252,7 +254,7 @@ When something on a card changes, find that card with memory_search, pass its nu
       requireReader(exec.agent)
       const query = args.query.trim()
       if (query === '') return { hits: [] }
-      const live = 'c.working_note = 0 AND (c.expires_at IS NULL OR c.expires_at > ?)'
+      const live = '(c.expires_at IS NULL OR c.expires_at > ?)'
       // Trigram needs three characters; LIKE is capped at 50 bytes in DO, so shorter words use instr.
       const cards = Array.from(query).length >= 3
         ? sql.exec<CardRow>(`SELECT c.* FROM memory_cards_fts f JOIN memory_cards c ON c.id = f.rowid WHERE memory_cards_fts MATCH ? AND ${live} ORDER BY f.rank LIMIT 10`,

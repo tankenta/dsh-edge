@@ -1983,12 +1983,19 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
     return result.value
   }
 
+  /**
+   * Called once an event of a conversation is stored, in order, with the id and numbering its clients see. Does nothing
+   * here: a deployment that wraps this class overrides it, for example to notify the owner when a reply ends.
+   */
+  onConversationEvent(_conversation: string, _event: SessionEvent): void {}
+
   private publishSessionEvent(sourceId: SessionId, sessionEvent: SessionEvent): void {
     const link = this.sessions.conversations!.linkOf(sourceId)
     const event = this.sessions.conversations!.visible(link, sessionEvent)
     if (event === undefined) return
     const sessionId = SessionId(link.conversation)
     this.broadcast('mux', { type: 'session/event', sessionId, event })
+    try { this.onConversationEvent(sessionId, event) } catch (error) { console.error('dsh-edge: onConversationEvent failed.', error) }
     const previous = this.sessionListMetadata.get(sessionId) ?? INITIAL_SESSION_LIST_METADATA
     const next = applySessionListMetadata(previous, event)
     if (next !== previous) {

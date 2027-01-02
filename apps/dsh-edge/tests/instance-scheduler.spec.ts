@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, RpcTarget: class {} }))
 vi.mock('@cloudflare/computer', () => ({ withWorkspace: (base: unknown) => base }))
 vi.mock('@cloudflare/computer/backends/worker-shell', () => ({}))
@@ -208,4 +208,27 @@ it('releases RPC deadlines after metadata responses and failures, preserving lon
     await vi.advanceTimersByTimeAsync(600_000)
     expect(signals.every(signal => !signal.aborted)).toBe(true)
   } finally { vi.useRealTimers() }
+})
+
+describe('conversation event hook', () => {
+  it('reports stored events under the conversation id, and a failing override does not stop delivery', () => {
+    const seen: unknown[][] = []
+    const broadcast = vi.fn()
+    const runtime = Object.assign(Object.create(DshEdgeInstance.prototype) as object, {
+      sessions: { conversations: {
+        linkOf: () => ({ conversation: 'first' }),
+        visible: (_link: unknown, event: { seq: number }) => event.seq === 0 ? undefined : { ...event, seq: event.seq + 10 },
+      } },
+      sessionListMetadata: new Map(),
+      pendingProjections: new Map(),
+      broadcast,
+      onConversationEvent: (...args: unknown[]) => { seen.push(args); throw new Error('override failed') },
+    }) as unknown as { publishSessionEvent(id: string, event: object): void }
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    runtime.publishSessionEvent('second', { type: 'step/end', seq: 0, time: 1, data: {} })
+    runtime.publishSessionEvent('second', { type: 'step/end', seq: 1, time: 1, data: {} })
+    error.mockRestore()
+    expect(seen).toEqual([['first', { type: 'step/end', seq: 11, time: 1, data: {} }]])
+    expect(broadcast).toHaveBeenCalledOnce()
+  })
 })

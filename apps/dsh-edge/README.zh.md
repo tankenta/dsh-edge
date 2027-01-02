@@ -83,7 +83,7 @@ Edge 用 Durable Object alarm 替代上游仅在活跃 Agent 中存在的 timer�
 
 交出任务后，主 agent 会按提示结束自己的 turn，把工作留给子 agent，这样用户可以同时与它对话。这取代了上游让它在子 agent 运行期间继续工作的说明。
 
-每个后台子 agent 在任务表中有一行。重启后约 30 秒内，它会从已记录的结果继续，最多 3 次；即使会话已切换，结果也会送达该对话。`GET /api/jobs` 列出运行中的子 agent 及其标题、开始时间和最近一次工具调用；`POST /api/jobs` 以 `{"stop": [...]}` 停止它们，并告知该对话是用户停止的。最近一次调用只保存在内存中。
+每个后台子 agent 在任务表中有一行。重启后约 30 秒内，它会从已记录的结果继续，最多 3 次；即使会话已切换，结果也会送达该对话。继承 `DshEdgeInstance` 的 Worker 入口可以覆盖 `onConversationEvent`，对每个已保存的事件作出反应，例如发送通知。`GET /api/jobs` 列出运行中的子 agent 及其标题、开始时间和最近一次工具调用；`POST /api/jobs` 以 `{"stop": [...]}` 停止它们，并告知该对话是用户停止的。最近一次调用只保存在内存中。
 
 `edge-jobs.ts` 还保存审批请求：在 `approvalTools` 中配置的工具只记录调用并立即返回，用户做决定期间对话可以继续。`GET /api/approvals` 列出请求，`POST /api/approvals` 以 `{"id", "approved"}` 决定一项；随后 agent 用 `run_approved` 执行所记录的调用。中途被打断的调用会报告为结果未知，绝不重复。目前没有工具使用它，Web 客户端也没有对应界面。
 

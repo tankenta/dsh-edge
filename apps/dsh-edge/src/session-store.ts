@@ -212,6 +212,8 @@ interface EdgeSessionStoreConfig {
   /** Borrow the workspace VFS for as long as a verbatim file attachment streams. */
   openAttachmentFiles?: OpenAttachmentFiles
   onJobsChanged?: () => void
+  /** Why no new background work may start now; undefined when it may. */
+  newWorkRefusal?: () => string | undefined
   /** Whether a turn or an agent-scoped call is using the session. */
   isInUse?: (sessionId: SessionId) => boolean
   onLateSessionEvent?: (sessionId: SessionId, event: SessionEvent) => void
@@ -984,7 +986,7 @@ export class EdgeSessionStore {
     await this.context.plugin(EdgeAnalysisSubagent, { storage, roles }).await()
     this.conversations = new EdgeConversations(storage)
     this.jobs = new EdgeJobs(storage, this.conversations)
-    await this.context.plugin(EdgeJobsPlugin, { storage, jobs: this.jobs, wake: () => { config.onJobsChanged?.() } }).await()
+    await this.context.plugin(EdgeJobsPlugin, { storage, jobs: this.jobs, wake: () => { config.onJobsChanged?.() }, refusal: () => config.newWorkRefusal?.() }).await()
     this.context.on('session/event', (session, event) => {
       if (event.type === 'compaction/end' && event.data.error === undefined) this.compacted.add(session.id)
     })

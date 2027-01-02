@@ -174,9 +174,15 @@ export interface EdgeJobsConfig {
   jobs: EdgeJobs
   wake: () => void
   approvalTools?: readonly ApprovalTool[]
+  /** Why no new background work may start now, as the model should read it; undefined when it may. */
+  refusal?: () => string | undefined
 }
 
-export function apply(ctx: Context, { storage, jobs, wake, approvalTools = [] }: EdgeJobsConfig): void {
+/** Tools that start background work. Work already started, and its recovery after a restart, goes on. */
+const STARTING_TOOLS = new Set(['subagent', 'subagent_analyze', 'workflow', 'ralph'])
+
+export function apply(ctx: Context, { storage, jobs, wake, approvalTools = [], refusal }: EdgeJobsConfig): void {
+  if (refusal !== undefined) ctx.tools.guard(exec => STARTING_TOOLS.has(exec.name) ? refusal() : undefined)
   // A workflow or Ralph child returns its result to the call that waits for it, so it is not a job; no lifecycle event
   // tells the two kinds apart, and only the request does.
   const awaited = new Set<string>()

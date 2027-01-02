@@ -46,6 +46,16 @@ describe('subagent jobs', () => {
     expect(jobs.unfinished()).toEqual([])
   })
 
+  it('lets the deployment refuse new background work, and nothing else', () => {
+    const { host, jobs } = open()
+    expect(host.guard({ name: 'subagent' })).toBeUndefined()
+    const limit: { reason?: string } = {}
+    EdgeJobsPlugin.apply(host.ctx, { storage: host.storage as never, jobs, wake: () => {}, refusal: () => limit.reason })
+    expect(host.guard({ name: 'workflow' })).toBeUndefined()
+    limit.reason = 'over the limit'
+    expect(['subagent', 'subagent_analyze', 'workflow', 'ralph', 'web_search', 'send_message'].filter(name => host.guard({ name }) === limit.reason)).toEqual(['subagent', 'subagent_analyze', 'workflow', 'ralph'])
+  })
+
   it('does not record a child whose caller waits for its result', async () => {
     const { host, jobs, started } = open()
     await (host.services.subagents.startActivation as (spec: object) => Promise<unknown>)({ delivery: 'caller' })

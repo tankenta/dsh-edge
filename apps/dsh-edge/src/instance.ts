@@ -402,6 +402,7 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
         }
       },
       onJobsChanged: () => { this.jobsChanged() },
+      newWorkRefusal: () => this.newWorkRefusal(),
       isInUse: sessionId => this.activeTurns.has(sessionId) || this.controlled.has(sessionId),
       onLateSessionEvent: (sessionId, event) => {
         this.publishSessionEvent(sessionId, event)
@@ -2010,6 +2011,12 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
    * here: a deployment that wraps this class overrides it, for example to notify the owner when a reply ends.
    */
   onConversationEvent(_conversation: string, _event: SessionEvent): void {}
+
+  /**
+   * Asked before a tool starts a subagent or a workflow. Returns undefined here: a deployment that wraps this class
+   * overrides it to refuse new background work, for example past a spending limit. The model reads the returned text.
+   */
+  newWorkRefusal(): string | undefined { return undefined }
 
   private publishSessionEvent(sourceId: SessionId, sessionEvent: SessionEvent): void {
     const link = this.sessions.conversations!.linkOf(sourceId)

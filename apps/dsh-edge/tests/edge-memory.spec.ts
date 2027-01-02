@@ -97,6 +97,20 @@ describe('Edge memory', () => {
     expect(shown()).toHaveLength(3)
   })
 
+  it('replaces a current card, keeps the old one expired, and saves nothing for a wrong number', async () => {
+    const { host } = open()
+    const saved = (body: string, more = {}) => host.call('memory_save', { body, ...more }, main)
+    await saved('The visit is on Saturday.', { pinned: true })
+    await saved('The visit is on Sunday; it used to be Saturday.', { replaces: 1 })
+    expect(await host.call('memory_search', { query: 'The visit' }, main)).toMatchObject({ hits: [expect.stringContaining('[card 2]')] })
+    expect(host.contextText(main)).toBe('What you remember about the user:\n- The visit is on Sunday; it used to be Saturday.\n')
+    await saved('Over.', { expiresInDays: -1 })
+    host.storage.sql.exec("INSERT INTO memory_cards(body, source_session, source_seq, recorded_at, working_note) VALUES ('Ten rows.', 'main', 1, 1, 1)")
+    for (const replaces of [1, 3, 4, 99]) await expect(saved('Lost?', { replaces })).rejects.toThrow('Nothing was saved')
+    const { cards } = EdgeMemory.listMemoryCards(host.storage as never)
+    expect(cards.map(card => [card.id, card.expiresAt !== null && card.expiresAt <= Date.now()])).toEqual([[3, true], [2, false], [1, true]])
+  })
+
   it('lists cards with the message they came from, and forgets a deleted card everywhere', async () => {
     const { host } = open()
     const storage = host.storage as never

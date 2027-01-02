@@ -7,7 +7,7 @@ import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import { BlockAssembler, type Message } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { EdgeConversations } from './edge-conversation.ts'
-import { MEMORY_RULE } from './edge-memory.ts'
+import { MEMORY_RULE, retireMemoryCard } from './edge-memory.ts'
 import { isSubagent } from './edge-subagent-roles.ts'
 import { EdgeToolResultPruner, missedTokens } from './edge-token-meter.ts'
 
@@ -29,7 +29,7 @@ const INSTRUCTION = '[compaction] Summarize only the part of this conversation t
   + 'Use no tools, and write every string in the language the user writes in. Return only this JSON: '
   + '{"toc":"2-3 lines: what was discussed and what was decided",'
   + '"notes":["what you need to continue this conversation: one decision, condition, open item, or promise per entry, in one sentence, marked as decided, open, or hypothesis"],'
-  + '"memories":[{"fact":"one sentence that makes sense on its own, without this conversation","until":"YYYY-MM-DD, only for an appointment or event: its day"}]} '
+  + '"memories":[{"fact":"one sentence that makes sense on its own, without this conversation","until":"YYYY-MM-DD, only for an appointment or event: its day","replaces":"the number N of an earlier [card N] that this changes, if any"}]} '
   + `Put each item in one list only. Most items are notes, and memories is often empty. Skip memories that memory_save already saved. ${MEMORY_RULE}`
 
 /** One conversation's table of contents and current state. Old entries are copied, never summarized again. */
@@ -40,30 +40,33 @@ export function conversationState(storage: DurableObjectStorage, conversation: s
   return `## Table of contents\n${entries.map(row => `${String(row.id)}. ${row.body}`).join('\n')}\n\n## Current facts\n${cards.map(row => `- ${row.body} [card ${String(row.id)}]`).join('\n')}`
 }
 
-interface Checkpoint { readonly seq: number; readonly conversation: string; readonly toc: string; readonly notes: readonly string[]; readonly memories: readonly Memory[] }
-interface Memory { readonly fact: string; readonly expiresAt: number | null }
+export interface Checkpoint { readonly seq: number; readonly conversation: string; readonly toc: string; readonly notes: readonly string[]; readonly memories: readonly Memory[] }
+export interface Memory { readonly fact: string; readonly expiresAt: number | null; readonly replaces?: number }
 
-function saveCheckpoint(storage: DurableObjectStorage, session: string, { seq, conversation, toc, notes, memories }: Checkpoint): void {
+export function saveCheckpoint(storage: DurableObjectStorage, session: string, { seq, conversation, toc, notes, memories }: Checkpoint): void {
   const sql = storage.sql
   const now = Date.now()
   sql.exec('INSERT INTO conversation_toc(conversation, session_id, at, body) VALUES (?,?,?,?)', conversation, session, now, toc)
-  const add = (body: string, note: 0 | 1, expiresAt: number | null): void => {
-    if (sql.exec('SELECT 1 FROM memory_cards WHERE conversation = ? AND body = ? LIMIT 1', conversation, body).toArray().length > 0) return
-    const { id } = sql.exec<{ id: number }>(`INSERT INTO memory_cards(body, conversation, source_session, source_seq, recorded_at, expires_at, working_note) VALUES (?,?,?,?,?,?,?) RETURNING id`,
-      body, conversation, session, seq, now, expiresAt, note).one()
+  const add = (body: string, note: 0 | 1, expiresAt: number | null, replaces?: number): void => {
+    if (sql.exec('SELECT 1 FROM memory_cards WHERE conversation = ? AND body = ? AND (expires_at IS NULL OR expires_at > ?) LIMIT 1', conversation, body, now).toArray().length > 0) return
+    // A wrong number costs only the link to the older card, never the new memory.
+    const replaced = replaces === undefined ? undefined : retireMemoryCard(storage, replaces, now)
+    const { id } = sql.exec<{ id: number }>(`INSERT INTO memory_cards(body, pinned, conversation, source_session, source_seq, recorded_at, expires_at, working_note) VALUES (?,?,?,?,?,?,?,?) RETURNING id`,
+      body, replaced?.pinned === true ? 1 : 0, conversation, session, seq, now, expiresAt, note).one()
     // Notes are indexed too, so a rollback to the version before them finds the table as it left it.
     sql.exec("INSERT INTO memory_cards_fts(rowid, body, aliases) VALUES (?,?,'')", id, body)
   }
-  for (const memory of memories) add(memory.fact, 0, memory.expiresAt)
+  for (const memory of memories) add(memory.fact, 0, memory.expiresAt, memory.replaces)
   for (const note of notes) add(note, 1, null)
 }
 
 /** Noon UTC on the last day, which is that same date in nearly every time zone. */
-function readMemory(value: unknown): Memory[] {
-  const { fact, until } = (value ?? {}) as { fact?: unknown; until?: unknown }
+export function readMemory(value: unknown): Memory[] {
+  const { fact, until, replaces } = (value ?? {}) as { fact?: unknown; until?: unknown; replaces?: unknown }
   if (typeof fact !== 'string' || fact === '') return []
   const expiresAt = typeof until === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(until) ? Date.parse(`${until}T12:00:00Z`) : NaN
-  return [{ fact, expiresAt: Number.isNaN(expiresAt) ? null : expiresAt }]
+  const card = Number(replaces)
+  return [{ fact, expiresAt: Number.isNaN(expiresAt) ? null : expiresAt, ...Number.isSafeInteger(card) && card > 0 ? { replaces: card } : {} }]
 }
 
 /** The state as it will read once saved. Nothing is kept: the compaction may still be rejected. */

@@ -64,7 +64,7 @@ Edge 用 Durable Object alarm 替代上游仅在活跃 Agent 中存在的 timer�
 
 - **压缩**在 120,000 token 时开始（窗口小于 150,000 的模型为窗口的 80%），并逐字保留最近约 20,000 token。摘要列出对话各部分谈了什么，以及仍然有效的决定；旧条目只复制，不再次摘要。
 - **会话切换。**上游会话在压缩后仍把完整日志留在内存中。因此 turn 结束后，Edge 会在一个新会话中继续该对话，其中只有系统提示、摘要和最近的 turn，并关闭旧会话。对话的 id、历史和事件顺序保持不变，排队输入和提醒随之迁移。Web 客户端始终以对话的 id 访问：`edge-conversation-remote.ts` 将其请求指向当前会话，并对返回内容重新编号；切换时，已打开的历史流会结束，由客户端重新打开。对话有子 agent 打开时不切换。
-- **记忆**（`edge-memory.ts`）在 Durable Object SQLite 中分三层：原始消息、记忆卡片，以及每个请求都包含的置顶卡片摘要。卡片来自 `memory_save` 和压缩；压缩只添加在其他对话中仍有用的内容。仅为继续当前对话所需的内容保存为工作笔记：它会出现在该对话的压缩摘要中，但 `memory_search` 和卡片列表都不显示。`memory_search` 和 `conversation_read` 访问前两层。所有者可用 `GET /api/memory-cards` 分页查看卡片及其来源消息，用 `DELETE /api/memory-cards?id=` 删除一张卡片；原始消息会保留。`GET /api/messages?conversation=&words=&from=&to=` 在一个对话的原始消息中搜索（跨越压缩，从新到旧）；每条结果都给出可用于历史分页的位置。记忆由所有对话共享；压缩摘要中的笔记和卡片只来自该对话。
+- **记忆**（`edge-memory.ts`）在 Durable Object SQLite 中分三层：原始消息、记忆卡片，以及每个请求都包含的置顶卡片摘要。卡片来自 `memory_save` 和压缩；压缩只添加在其他对话中仍有用的内容。新卡片可以替换旧卡片；旧卡片会保留，但立即过期。仅为继续当前对话所需的内容保存为工作笔记：它会出现在该对话的压缩摘要中，但 `memory_search` 和卡片列表都不显示。`memory_search` 和 `conversation_read` 访问前两层。所有者可用 `GET /api/memory-cards` 分页查看卡片及其来源消息，用 `DELETE /api/memory-cards?id=` 删除一张卡片；原始消息会保留。`GET /api/messages?conversation=&words=&from=&to=` 在一个对话的原始消息中搜索（跨越压缩，从新到旧）；每条结果都给出可用于历史分页的位置。记忆由所有对话共享；压缩摘要中的笔记和卡片只来自该对话。
 - **个性**（`edge-personality.ts`）：可选变量 `DSH_EDGE_PERSONALITY` 说明 agent 是谁，即名字、性格和说话方式。它位于系统提示的开头，因此每个请求都会逐字包含它，压缩也不会改动它。新文本从现有对话的下一个请求起生效。子 agent 不会收到它。agent 不能修改它。
 - **只保留一个打开的 agent。**一个 turn 会关闭其他会话中既未使用、也不在等待子 agent 的 agent，以免其日志占用内存。
 

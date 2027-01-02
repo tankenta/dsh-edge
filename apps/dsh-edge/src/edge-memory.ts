@@ -139,6 +139,15 @@ function addWorkingNotes(storage: DurableObjectStorage): void {
   })
 }
 
+/**
+ * End a memory card that a new one replaces, and keep it, expired, as the older version. Returns undefined, and
+ * changes nothing, when the number is not a current memory card: unknown, already expired, or a working note.
+ */
+export function retireMemoryCard({ sql }: DurableObjectStorage, id: number, now: number): { pinned: boolean } | undefined {
+  const row = sql.exec<{ pinned: number }>('UPDATE memory_cards SET expires_at = ? WHERE id = ? AND working_note = 0 AND (expires_at IS NULL OR expires_at > ?) RETURNING pinned', now, id, now).toArray()[0]
+  return row === undefined ? undefined : { pinned: row.pinned === 1 }
+}
+
 /** No subagent writes to memory; only an analysis subagent reads it. */
 function requireOwner(agent: Agent | undefined): Agent {
   if (agent === undefined || isSubagent(agent)) throw new Error('Memory is not available to a subagent.')
@@ -198,12 +207,13 @@ export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void 
   // Layer 2: cards.
   ctx.tools.register(defineTool({
     name: 'memory_save',
-    description: `Save one memory card, as soon as you notice a memory in what the user says. ${MEMORY_RULE} When a decision changes, save a new card that also names the old one, such as "The visit is on Sunday; it used to be Saturday."`,
+    description: `Save one memory card, as soon as you notice a memory in what the user says. ${MEMORY_RULE} When something you remember changes, find its card with memory_search, pass its number as replaces, and name the old state too, such as "The visit is on Sunday; it used to be Saturday."`,
     parameters: {
       body: { type: 'string', required: true, description: 'The fact, in one sentence that makes sense on its own.' },
       aliases: { type: 'string', description: 'Other names for the things mentioned, space separated.' },
       pinned: { type: 'boolean', description: 'Always show this card at the start of a conversation.' },
       expiresInDays: { type: 'number', description: 'Days until the fact stops being valid.' },
+      replaces: { type: 'number', description: 'Number of the card that this one replaces.' },
     },
     output: { schema: { type: 'object', additionalProperties: false, properties: { id: { type: 'number', required: true } } },
       render: (_args, value) => [{ type: 'text', text: `saved card ${String(value.id)}` }] },
@@ -211,8 +221,10 @@ export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void 
       const { session } = requireOwner(exec.agent)
       const now = Date.now()
       return storage.transactionSync(() => {
+        const replaced = args.replaces === undefined ? undefined : retireMemoryCard(storage, args.replaces, now)
+        if (args.replaces !== undefined && replaced === undefined) throw new Error(`Nothing was saved: card ${String(args.replaces)} is not a current memory card. Look it up with memory_search, or save without replaces.`)
         const { id } = sql.exec<{ id: number }>(`INSERT INTO memory_cards(body, aliases, pinned, conversation, source_session, source_seq, recorded_at, expires_at)
-          VALUES (?,?,?,?,?,?,?,?) RETURNING id`, args.body, args.aliases ?? '', args.pinned === true ? 1 : 0, conversations.linkOf(session.id).conversation, session.id, session.seq, now,
+          VALUES (?,?,?,?,?,?,?,?) RETURNING id`, args.body, args.aliases ?? '', (args.pinned ?? replaced?.pinned) === true ? 1 : 0, conversations.linkOf(session.id).conversation, session.id, session.seq, now,
           args.expiresInDays === undefined ? null : now + args.expiresInDays * 86_400_000).one()
         sql.exec('INSERT INTO memory_cards_fts(rowid, body, aliases) VALUES (?,?,?)', id, args.body, args.aliases ?? '')
         return { id }

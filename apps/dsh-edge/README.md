@@ -79,7 +79,7 @@ Known limits after a session switch: the session log and Markdown exports cover 
 | Web pages | Any | Only URLs the user wrote or a search returned |
 | Tools | Search, fetch, files, todo, `send_message` | The same, plus `memory_search` and `conversation_read` |
 
-Neither has `bash`, connectors, or reminders. The main agent has the same page limit as the analysis subagent, because a URL can carry private content out; what the main agent writes into a research task is not restricted. With the Linux container, its `bash` can reach the network around this limit.
+Neither has `bash`, connectors, or reminders. The main agent has the same page limit as the analysis subagent, because a URL can carry private content out; what the main agent writes into a research task is not restricted. A research subagent is told to open a page directly first, and to use a service that fetches pages for others, such as `r.jina.ai`, only if that fails and never for a link that works only for those who have it; this is an instruction, not a block. With the Linux container, its `bash` can reach the network around this limit.
 
 After delegating, the main agent is told to end its turn and leave the work to the subagents, so the user can talk to it meanwhile. This replaces upstream's guidance to keep working while they run.
 

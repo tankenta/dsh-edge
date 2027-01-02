@@ -58,6 +58,23 @@ for (const location of ['http://127.0.0.1/private', 'https://other.example/page'
   })
 }
 
+const shiftJis = [0x93, 0xfa, 0x96, 0x7b]
+const page = (head, body) => Buffer.concat([Buffer.from(head, 'latin1'), Buffer.from(body)])
+for (const [name, type, bytes, expected] of [
+  ['a meta charset', 'text/html', page('<meta charset="Shift_JIS">', shiftJis), /日本$/],
+  ['an http-equiv declaration', 'text/html', page('<META http-equiv="Content-Type" content="text/html; charset=euc-jp">', [0xc6, 0xfc, 0xcb, 0xdc]), /日本$/],
+  ['the header before the page', 'text/html; charset=shift_jis', page('<meta charset="utf-8">', shiftJis), /日本$/],
+  ['UTF-8 when nothing is declared', 'text/html', Buffer.from('<p>日本'), /日本$/],
+  ['UTF-8 for an unknown label', 'text/html', Buffer.from('<meta charset="nonsense">日本'), /日本$/],
+  ['UTF-8 despite a commented declaration', 'text/html', Buffer.from('<!-- <meta charset="shift_jis"> -->日本'), /日本$/],
+  ['plain text as UTF-8', 'text/plain', Buffer.from('<meta charset="shift_jis">日本'), /日本$/],
+]) {
+  test(`decodes by ${name}`, async () => {
+    mock.method(globalThis, 'fetch', async () => new Response(bytes, { headers: { 'content-type': type } }))
+    assert.match((await retrieve()).body.content, expected)
+  })
+}
+
 test('preserves network failure classification', async () => {
   mock.method(globalThis, 'fetch', async () => { throw new TypeError('network fixture failure') })
   await assert.rejects(retrieve(), error => error.code === 'WEB_PROVIDER_ERROR' && /network fixture failure/.test(error.message))

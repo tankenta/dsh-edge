@@ -264,7 +264,7 @@ Cloudflare static assets -> upstream Web shell + client plugin graph
 | `DSH_EDGE_DEFAULT_COMMAND_TIMEOUT_MS` | Computer 命令默认 timeout；默认 120,000 ms。 |
 | `DSH_EDGE_MAX_COMMAND_TIMEOUT_MS` | 调用方可选 timeout 上限；默认 120,000 ms，且不能低于默认 timeout。 |
 
-部署配置无效时，会在查询 session 或创建 SSE response 前失败。Edge 挂载上游 `web_search` 与 `web_fetch`，使用 30 秒 tool-call timeout 和结构化 result。`web_fetch` 使用上游匿名 HTTP(S) provider，并在 Worker 内把 HTML 转成 Markdown。它只接受不含嵌入凭据的 HTTP(S) URL，在每次请求和每个同源 redirect hop 前拒绝 IP literal 与本地命名范围，并限制 URL 长度、response 字节数、解码字符数、redirect 次数与耗时。Worker 启用 Cloudflare 的 strictly-public global fetch 路径，作为平台网络边界；URL 检查本身不解析或固定 DNS；需要 JavaScript 渲染的页面不属于这条基础 HTTP fetch 路径。
+部署配置无效时，会在查询 session 或创建 SSE response 前失败。Edge 挂载上游 `web_search` 与 `web_fetch`，使用 30 秒 tool-call timeout 和结构化 result。response 未声明 charset 的 HTML 页面按其 `<meta>` 标签声明的编码解码，没有声明时按 UTF-8。`web_fetch` 使用上游匿名 HTTP(S) provider，并在 Worker 内把 HTML 转成 Markdown。它只接受不含嵌入凭据的 HTTP(S) URL，在每次请求和每个同源 redirect hop 前拒绝 IP literal 与本地命名范围，并限制 URL 长度、response 字节数、解码字符数、redirect 次数与耗时。Worker 启用 Cloudflare 的 strictly-public global fetch 路径，作为平台网络边界；URL 检查本身不解析或固定 DNS；需要 JavaScript 渲染的页面不属于这条基础 HTTP fetch 路径。
 
 ### Owner 认证
 

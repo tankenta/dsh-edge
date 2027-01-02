@@ -58,12 +58,24 @@ export function confineVfs(vfs: EdgeVfs, folder: string, readable = folder): Edg
 }
 
 export const name = 'edge-subagent-scope'
-export const inject = ['tools', 'agents', 'fs', 'workingDirectory', 'subagents']
+export const inject = ['tools', 'agents', 'fs', 'workingDirectory', 'subagents', 'systemPrompt']
+
+/** Only a research subagent may open any URL, so only it can reach a page through such a service. */
+const RELAY_GUIDANCE = 'Open a page at its own URL first. Only if that fails or the text is unreadable, you may read it through a service that '
+  + 'fetches pages for others, such as r.jina.ai or api.allorigins.win. Never give such a service a link that works only for those who have it, '
+  + 'such as a share link or a booking or order page.'
 
 export function apply(ctx: Context, { roles }: { roles: SubagentRoles }): void {
   const files = ctx.fs as EdgeFileSystem
   const confined = <T>(agent: Agent | undefined, run: () => Promise<T>): Promise<T> =>
     agent === undefined || !isSubagent(agent) ? run() : files.runConfined(subagentFolder(agent.id), (vfs, folder) => confineVfs(vfs, folder, roles.isAnalysis(agent) ? MAIN_FILES : folder), run)
+
+  ctx.systemPrompt.section({
+    name: 'edge:research-relays',
+    order: ctx.systemPrompt.getSectionOrder('TOOL_WEB_FETCH') + 2,
+    interpolate: false,
+    text: ({ agent }) => agent !== undefined && roles.isResearch(agent) ? RELAY_GUIDANCE : '',
+  })
 
   // A message to an idle main agent starts its turn in the sender's async context. Confined to the subagent's folder, that
   // turn would fail before its first step and lose the message, which is usually the subagent's result.

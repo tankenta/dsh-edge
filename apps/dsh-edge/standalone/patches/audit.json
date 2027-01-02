@@ -25,8 +25,8 @@
   },
   {
     "package": "@deepseek-ai/dsh-web-fetch-http",
-    "rationale": "Use the Workers global fetch instead of the Node-only undici import. Reject IP literals and local naming scopes before every request, including each redirect hop. URL checks do not resolve or pin DNS; preserve global_fetch_strictly_public in the Worker configuration for the platform network boundary. Standalone transport tests cover success and redirect rejection; runtime probes cover the deployed transport policy.",
-    "removeWhen": "The provider exposes a platform-fetch seam without undici, and Edge retains per-hop URL policy and verified platform private-destination restrictions without this patch.",
+    "rationale": "Use the Workers global fetch instead of the Node-only undici import. Reject IP literals and local naming scopes before every request, including each redirect hop. Decode an HTML page whose Content-Type names no charset by the one its meta tag declares, as browsers do; upstream reads it as UTF-8 and garbles older Japanese pages. URL checks do not resolve or pin DNS; preserve global_fetch_strictly_public in the Worker configuration for the platform network boundary. Standalone transport tests cover success, redirect rejection, and declared encodings; runtime probes cover the deployed transport policy.",
+    "removeWhen": "The provider exposes a platform-fetch seam without undici, reads the encoding an HTML page declares, and Edge retains per-hop URL policy and verified platform private-destination restrictions without this patch.",
     "version": "0.2.2-rc.1"
   },
   {

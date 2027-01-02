@@ -79,7 +79,7 @@ Edge 用 Durable Object alarm 替代上游仅在活跃 Agent 中存在的 timer�
 | 网页 | 不限 | 仅限用户写出或搜索返回的 URL |
 | 工具 | 搜索、抓取、文件、待办、`send_message` | 相同，另加 `memory_search` 和 `conversation_read` |
 
-两者都没有 `bash`、连接器和提醒。主 agent 与分析子 agent 受同样的网页限制，因为网址可能把私密内容带出去；主 agent 写入调研任务的内容不受限制。使用 Linux 容器时，它的 `bash` 可以绕过这一限制访问网络。
+两者都没有 `bash`、连接器和提醒。主 agent 与分析子 agent 受同样的网页限制，因为网址可能把私密内容带出去；主 agent 写入调研任务的内容不受限制。调研子 agent 会被要求先直接打开网页，仅在失败时才使用 `r.jina.ai` 之类代为抓取网页的服务，并且不得把只有持有者才能打开的链接交给它；这只是指示，并非拦截。使用 Linux 容器时，它的 `bash` 可以绕过这一限制访问网络。
 
 交出任务后，主 agent 会按提示结束自己的 turn，把工作留给子 agent，这样用户可以同时与它对话。这取代了上游让它在子 agent 运行期间继续工作的说明。
 
@@ -264,7 +264,7 @@ Cloudflare static assets -> upstream Web shell + client plugin graph
 | `DSH_EDGE_DEFAULT_COMMAND_TIMEOUT_MS` | Computer 命令默认 timeout；默认 120,000 ms。 |
 | `DSH_EDGE_MAX_COMMAND_TIMEOUT_MS` | 调用方可选 timeout 上限；默认 120,000 ms，且不能低于默认 timeout。 |
 
-部署配置无效时，会在查询 session 或创建 SSE response 前失败。Edge 挂载上游 `web_search` 与 `web_fetch`，使用 30 秒 tool-call timeout 和结构化 result。`web_fetch` 使用上游匿名 HTTP(S) provider，并在 Worker 内把 HTML 转成 Markdown。它只接受不含嵌入凭据的 HTTP(S) URL，在每次请求和每个同源 redirect hop 前拒绝 IP literal 与本地命名范围，并限制 URL 长度、response 字节数、解码字符数、redirect 次数与耗时。Worker 启用 Cloudflare 的 strictly-public global fetch 路径，作为平台网络边界；URL 检查本身不解析或固定 DNS；需要 JavaScript 渲染的页面不属于这条基础 HTTP fetch 路径。
+部署配置无效时，会在查询 session 或创建 SSE response 前失败。Edge 挂载上游 `web_search` 与 `web_fetch`，使用 30 秒 tool-call timeout 和结构化 result。response 未声明 charset 的 HTML 页面按其 `<meta>` 标签声明的编码解码，没有声明时按 UTF-8。`web_fetch` 使用上游匿名 HTTP(S) provider，并在 Worker 内把 HTML 转成 Markdown。它只接受不含嵌入凭据的 HTTP(S) URL，在每次请求和每个同源 redirect hop 前拒绝 IP literal 与本地命名范围，并限制 URL 长度、response 字节数、解码字符数、redirect 次数与耗时。Worker 启用 Cloudflare 的 strictly-public global fetch 路径，作为平台网络边界；URL 检查本身不解析或固定 DNS；需要 JavaScript 渲染的页面不属于这条基础 HTTP fetch 路径。
 
 ### Owner 认证
 

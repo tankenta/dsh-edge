@@ -3071,6 +3071,8 @@ try {
   const analysisRequest = mock.requests.find(body => JSON.stringify(body.messages?.[0] ?? '').includes('background child writes three'))
   assert.match(wireText(analysisRequest), /<recent-exchanges>.*start a background subagent/u)
   assert.doesNotMatch(wireText(childRequest), /start a background subagent/u)
+  assert.match(wireText(childRequest), /Open a page at its own URL first\./u)
+  assert.doesNotMatch(wireText(analysisRequest), /Open a page at its own URL first\./u)
   // The personality reaches the conversation that was already open, but no subagent.
   assert.ok(wireText(mock.requests.find(body => wireText(body).includes('analyze with a subagent') && body.tools?.length > 0)).includes(personality))
   assert.ok(!wireText(analysisRequest).includes(personality))

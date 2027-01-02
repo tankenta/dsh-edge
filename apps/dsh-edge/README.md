@@ -79,7 +79,7 @@ Known limits after a session switch: the session log and Markdown exports cover 
 | Web pages | Any | Only URLs the user wrote or a search returned |
 | Tools | Search, fetch, files, todo, `send_message` | The same, plus `memory_search` and `conversation_read` |
 
-Neither has `bash`, connectors, or reminders. The main agent has the same page limit as the analysis subagent, because a URL can carry private content out; what the main agent writes into a research task is not restricted. With the Linux container, its `bash` can reach the network around this limit.
+Neither has `bash`, connectors, or reminders. The main agent has the same page limit as the analysis subagent, because a URL can carry private content out; what the main agent writes into a research task is not restricted. A research subagent is told to open a page directly first, and to use a service that fetches pages for others, such as `r.jina.ai`, only if that fails and never for a link that works only for those who have it; this is an instruction, not a block. With the Linux container, its `bash` can reach the network around this limit.
 
 After delegating, the main agent is told to end its turn and leave the work to the subagents, so the user can talk to it meanwhile. This replaces upstream's guidance to keep working while they run.
 
@@ -264,7 +264,7 @@ The `PARALLEL_API_KEY` Worker secret (`wrangler secret put PARALLEL_API_KEY`) mo
 | `DSH_EDGE_DEFAULT_COMMAND_TIMEOUT_MS` | Default Computer command timeout; defaults to 120,000 ms. |
 | `DSH_EDGE_MAX_COMMAND_TIMEOUT_MS` | Caller-selectable timeout ceiling; defaults to 120,000 ms and cannot be lower than the default. |
 
-Invalid deployment configuration fails before session lookup or SSE response creation. Edge mounts upstream `web_search` and `web_fetch` with 30-second tool-call timeouts and structured results. `web_fetch` uses the upstream anonymous HTTP(S) provider and converts HTML to Markdown in the Worker. It accepts only HTTP(S) URLs without embedded credentials, rejects IP literals and local naming scopes before every request and same-origin redirect hop, and bounds URL length, response bytes, decoded characters, redirect count, and elapsed time. The Worker enables Cloudflare's strictly-public global fetch path as its platform network boundary; the URL checks themselves do not resolve or pin DNS; JavaScript-rendered pages remain outside this basic HTTP fetch path.
+Invalid deployment configuration fails before session lookup or SSE response creation. Edge mounts upstream `web_search` and `web_fetch` with 30-second tool-call timeouts and structured results. An HTML page whose response names no charset is decoded by the one its `<meta>` tag declares, or as UTF-8. `web_fetch` uses the upstream anonymous HTTP(S) provider and converts HTML to Markdown in the Worker. It accepts only HTTP(S) URLs without embedded credentials, rejects IP literals and local naming scopes before every request and same-origin redirect hop, and bounds URL length, response bytes, decoded characters, redirect count, and elapsed time. The Worker enables Cloudflare's strictly-public global fetch path as its platform network boundary; the URL checks themselves do not resolve or pin DNS; JavaScript-rendered pages remain outside this basic HTTP fetch path.
 
 ### Owner authentication
 

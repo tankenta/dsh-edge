@@ -3110,6 +3110,12 @@ try {
   assert.equal(prompted.body.result?.ok, true, JSON.stringify(prompted.body))
   assert.equal(await until('the panel-prompted child write', () => workspaceFile(childFile(childId, 'four'))), 'four')
   const jobs = async () => (await (await request('/api/jobs')).json()).jobs
+  // Messages from before a compaction are still found, at the position the history shows them.
+  const search = async query => await (await request(`/api/messages?${new URLSearchParams({ conversation: commandSessionId, ...query })}`)).json()
+  const found = await search({ words: 'COMPACT two' })
+  assert.match(found.hits[0]?.excerpt ?? '', /^compact fixture two/u, JSON.stringify(found))
+  assert.deepEqual(await search({ words: 'compact', to: '1' }), { hits: [] })
+  assert.equal((await request('/api/messages?words=compact')).status, 400)
   // The compaction above saved a card, which the owner can read and delete.
   const memories = await (await request('/api/memory-cards')).json()
   assert.deepEqual([memories.cards[0]?.body, memories.hasMore], ['decided: compact fixture fact', false], JSON.stringify(memories))

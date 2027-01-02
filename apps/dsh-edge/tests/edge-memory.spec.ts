@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { SubagentRoles } from '../src/edge-subagent-roles.ts'
 import * as EdgeMemory from '../src/edge-memory.ts'
+import { EdgeConversations } from '../src/edge-conversation.ts'
 import { agent, pluginHost, userMessage } from './fixtures/plugin-host.ts'
 
 function open() {
@@ -45,6 +46,37 @@ describe('Edge memory', () => {
     // What a subagent reads on the web must not become the user's memory.
     host.emit('session/event', research.session, userMessage('from a page', 2))
     expect(await host.call('memory_search', { query: 'from a page' }, main)).toEqual({ hits: [] })
+  })
+
+  it('searches the messages of a conversation across its sessions, whatever their case and width', () => {
+    const { host } = open()
+    const storage = host.storage as never
+    const conversations = new EdgeConversations(storage)
+    const say = (session: string, text: string, seq: number, time: number): void => { host.emit('session/event', agent(session).session, { ...userMessage(text, seq), time }) }
+    say('main', `${'あ'.repeat(200)}ＡＢＣ歯医者の予約${'い'.repeat(200)}`, 4, 1_000)
+    host.storage.sql.exec("INSERT INTO conversation_sessions VALUES ('main', 1, 'main-2', '[]', 10)")
+    say('main-2', '歯医者は火曜日', 3, 2_000)
+    say('other', '歯医者', 1, 3_000)
+    const search = (words: string, more = {}) => EdgeMemory.searchMessages(storage, conversations, { conversation: 'main', words, from: undefined, to: undefined, ...more })
+    const all = search('歯医者').hits
+    expect(all.map(hit => [hit.at, hit.role])).toEqual([[2_000, 'user'], [1_000, 'user']])
+    // The second session's own numbering continues after the first session's ten events.
+    expect(all[0]!.seq).toBeGreaterThanOrEqual(10)
+    expect([all[1]!.seq, all[1]!.until]).toEqual([4, all[0]!.seq + 1])
+    expect(search('abc 予約').hits.map(hit => hit.excerpt)).toEqual([expect.stringMatching(/^…あ+ＡＢＣ歯医者の予約い+…$/u)])
+    expect(search('火曜日 予約')).toEqual({ hits: [] })
+    expect(search('', { from: 1_500, to: 2_500 }).hits.map(hit => hit.at)).toEqual([2_000])
+  })
+
+  it('pages through search results', () => {
+    const { host } = open()
+    const storage = host.storage as never
+    for (let seq = 1; seq <= 25; seq += 1) host.emit('session/event', main.session, { ...userMessage(`note ${String(seq)}`, seq), time: 1_000 + Math.floor(seq / 2) })
+    const query = { conversation: 'main', words: 'note', from: undefined, to: undefined }
+    const first = EdgeMemory.searchMessages(storage, new EdgeConversations(storage), query)
+    const second = EdgeMemory.searchMessages(storage, new EdgeConversations(storage), { ...query, cursor: first.cursor! })
+    expect([...first.hits, ...second.hits].map(hit => hit.seq)).toEqual(Array.from({ length: 25 }, (_, index) => 25 - index))
+    expect(second.cursor).toBeUndefined()
   })
 
   it('lists cards with the message they came from, and forgets a deleted card everywhere', async () => {

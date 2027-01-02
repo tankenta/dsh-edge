@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { SubagentRoles } from '../src/edge-subagent-roles.ts'
-import { conversationState, createEdgeCompaction } from '../src/edge-compaction.ts'
+import { conversationState, createEdgeCompaction, readCard, saveCheckpoint } from '../src/edge-compaction.ts'
 import * as EdgeMemory from '../src/edge-memory.ts'
 import { EdgeToolResultPruner, missedTokens } from '../src/edge-token-meter.ts'
 import { pluginHost } from './fixtures/plugin-host.ts'
@@ -17,6 +17,24 @@ describe('Edge compaction', () => {
       storage.sql.exec("INSERT INTO memory_cards(body, conversation, source_session, source_seq, recorded_at, expires_at) VALUES (?, ?, 's', 1, 1, ?)", body, conversation, expires)
     }
     expect(conversationState(storage as never, 'a')).toBe('## Table of contents\n1. first\n3. second\n\n## Current facts\n- kept [card 1]')
+  })
+
+  it('saves notes and cards apart, and replaces only current memory cards', () => {
+    const { ctx, storage } = pluginHost()
+    EdgeMemory.apply(ctx, { storage: storage as never, roles: new SubagentRoles(storage as never) })
+    createEdgeCompaction(storage as never)
+    const save = (notes: string[], ...cards: object[]): void => saveCheckpoint(storage as never, 's', { seq: 1, conversation: 'a', toc: 'x', notes, cards: cards.flatMap(readCard) })
+    const live = (): string[] => conversationState(storage as never, 'a').split('## Current facts\n')[1]!.split('\n')
+    const shown = () => EdgeMemory.listMemoryCards(storage as never).cards.filter(card => card.expiresAt === null || card.expiresAt > Date.now()).map(card => card.body)
+    save(['Ten rows.'], { text: 'Visit on Saturday.', until: '2999-01-02' }, { text: 7 })
+    expect(live()).toEqual(['- Visit on Saturday. [card 1]', '- Ten rows. [card 2]'])
+    expect(EdgeMemory.listMemoryCards(storage as never).cards).toMatchObject([{ body: 'Visit on Saturday.', expiresAt: Date.parse('2999-01-02T12:00:00Z') }])
+    save([], { text: 'Visit on Sunday.', until: 'soon', replaces: '1' })
+    expect(shown()).toEqual(['Visit on Sunday.'])
+    // Back to the first wording: the expired card does not block it. A note, an unknown number, and an expired card stay as they are.
+    save([], { text: 'Visit on Saturday.', replaces: 3 }, { text: 'Likes peaches.', replaces: 2 }, { text: 'Has a Mac.', replaces: 99 }, { text: 'Works nights.', replaces: 1 })
+    expect(shown()).toEqual(['Works nights.', 'Has a Mac.', 'Likes peaches.', 'Visit on Saturday.'])
+    expect(live()).toContain('- Ten rows. [card 2]')
   })
 
   it('corrects the token estimate for Japanese and leaves ASCII alone', () => {

@@ -532,7 +532,24 @@ Elapsed since the preceding model-visible message: unavailable.",
               },
             },
             {
-              "description": "Save one lasting fact about the user or their projects as a memory card.",
+              "description": "Save one memory card. A memory card is one short text holding one piece of information about the user, for use in other conversations. It is separate from your working notes. Make a memory card, without being asked, of anything that will still be useful after the current work is over.
+
+Make a memory card of:
+- the user themselves: daily life, work, family, things they use, and so on
+- the user's usual preferences, and what they want from you, such as how to answer
+- appointments and plans under way, such as a move or a trip: what is settled, the conditions and wishes the user gave, and the reason if known
+
+Preferences: do not write a wish that came up within a plan or a task as a usual preference. Write a wish from a plan as a condition of that plan, such as "Planning a trip to an observatory; wants a place reachable by car." Write a usual preference only when the user spoke of it as usual.
+
+Give a card an expiry only when you know the day it ends.
+
+Do not make a memory card of:
+- conditions and ways of working that belong only to the current task, such as "limit the table to 10 rows", or "somewhere I can drive to" when observatories are simply the subject being looked up, not part of the user's own plan such as a trip
+- ideas that are not settled, whether the user's or your own suggestion
+- facts that can be looked up
+- information that could be used to impersonate or defraud the user if known, such as credentials, payment details, or national ID numbers
+
+When something on a card changes, find that card with memory_search, pass its number as replaces, and name the old state too, such as "The visit is on Sunday; it used to be Saturday."",
               "name": "memory_save",
               "parameters": {
                 "properties": {
@@ -541,16 +558,20 @@ Elapsed since the preceding model-visible message: unavailable.",
                     "type": "string",
                   },
                   "body": {
-                    "description": "The fact, in one sentence.",
+                    "description": "The text of the card, in one sentence that makes sense on its own.",
                     "type": "string",
                   },
                   "expiresInDays": {
-                    "description": "Days until the fact stops being valid.",
+                    "description": "Days until the card ends.",
                     "type": "number",
                   },
                   "pinned": {
                     "description": "Always show this card at the start of a conversation.",
                     "type": "boolean",
+                  },
+                  "replaces": {
+                    "description": "Number of the card that this one replaces.",
+                    "type": "number",
                   },
                 },
                 "required": [
@@ -560,7 +581,7 @@ Elapsed since the preceding model-visible message: unavailable.",
               },
             },
             {
-              "description": "Search memory cards and past conversations.",
+              "description": "Search memory cards and past conversations. When cards disagree, the one saved last holds.",
               "name": "memory_search",
               "parameters": {
                 "properties": {
@@ -1904,7 +1925,24 @@ Elapsed since the preceding model-visible message: unavailable.",
               },
             },
             {
-              "description": "Save one lasting fact about the user or their projects as a memory card.",
+              "description": "Save one memory card. A memory card is one short text holding one piece of information about the user, for use in other conversations. It is separate from your working notes. Make a memory card, without being asked, of anything that will still be useful after the current work is over.
+
+Make a memory card of:
+- the user themselves: daily life, work, family, things they use, and so on
+- the user's usual preferences, and what they want from you, such as how to answer
+- appointments and plans under way, such as a move or a trip: what is settled, the conditions and wishes the user gave, and the reason if known
+
+Preferences: do not write a wish that came up within a plan or a task as a usual preference. Write a wish from a plan as a condition of that plan, such as "Planning a trip to an observatory; wants a place reachable by car." Write a usual preference only when the user spoke of it as usual.
+
+Give a card an expiry only when you know the day it ends.
+
+Do not make a memory card of:
+- conditions and ways of working that belong only to the current task, such as "limit the table to 10 rows", or "somewhere I can drive to" when observatories are simply the subject being looked up, not part of the user's own plan such as a trip
+- ideas that are not settled, whether the user's or your own suggestion
+- facts that can be looked up
+- information that could be used to impersonate or defraud the user if known, such as credentials, payment details, or national ID numbers
+
+When something on a card changes, find that card with memory_search, pass its number as replaces, and name the old state too, such as "The visit is on Sunday; it used to be Saturday."",
               "name": "memory_save",
               "parameters": {
                 "properties": {
@@ -1913,16 +1951,20 @@ Elapsed since the preceding model-visible message: unavailable.",
                     "type": "string",
                   },
                   "body": {
-                    "description": "The fact, in one sentence.",
+                    "description": "The text of the card, in one sentence that makes sense on its own.",
                     "type": "string",
                   },
                   "expiresInDays": {
-                    "description": "Days until the fact stops being valid.",
+                    "description": "Days until the card ends.",
                     "type": "number",
                   },
                   "pinned": {
                     "description": "Always show this card at the start of a conversation.",
                     "type": "boolean",
+                  },
+                  "replaces": {
+                    "description": "Number of the card that this one replaces.",
+                    "type": "number",
                   },
                 },
                 "required": [
@@ -1932,7 +1974,7 @@ Elapsed since the preceding model-visible message: unavailable.",
               },
             },
             {
-              "description": "Search memory cards and past conversations.",
+              "description": "Search memory cards and past conversations. When cards disagree, the one saved last holds.",
               "name": "memory_search",
               "parameters": {
                 "properties": {
@@ -3119,7 +3161,24 @@ Only files under /workspace persist across sessions.",
           "name": "list_subagent_models",
         },
         {
-          "description": "Save one lasting fact about the user or their projects as a memory card.",
+          "description": "Save one memory card. A memory card is one short text holding one piece of information about the user, for use in other conversations. It is separate from your working notes. Make a memory card, without being asked, of anything that will still be useful after the current work is over.
+
+Make a memory card of:
+- the user themselves: daily life, work, family, things they use, and so on
+- the user's usual preferences, and what they want from you, such as how to answer
+- appointments and plans under way, such as a move or a trip: what is settled, the conditions and wishes the user gave, and the reason if known
+
+Preferences: do not write a wish that came up within a plan or a task as a usual preference. Write a wish from a plan as a condition of that plan, such as "Planning a trip to an observatory; wants a place reachable by car." Write a usual preference only when the user spoke of it as usual.
+
+Give a card an expiry only when you know the day it ends.
+
+Do not make a memory card of:
+- conditions and ways of working that belong only to the current task, such as "limit the table to 10 rows", or "somewhere I can drive to" when observatories are simply the subject being looked up, not part of the user's own plan such as a trip
+- ideas that are not settled, whether the user's or your own suggestion
+- facts that can be looked up
+- information that could be used to impersonate or defraud the user if known, such as credentials, payment details, or national ID numbers
+
+When something on a card changes, find that card with memory_search, pass its number as replaces, and name the old state too, such as "The visit is on Sunday; it used to be Saturday."",
           "input_schema": {
             "properties": {
               "aliases": {
@@ -3127,16 +3186,20 @@ Only files under /workspace persist across sessions.",
                 "type": "string",
               },
               "body": {
-                "description": "The fact, in one sentence.",
+                "description": "The text of the card, in one sentence that makes sense on its own.",
                 "type": "string",
               },
               "expiresInDays": {
-                "description": "Days until the fact stops being valid.",
+                "description": "Days until the card ends.",
                 "type": "number",
               },
               "pinned": {
                 "description": "Always show this card at the start of a conversation.",
                 "type": "boolean",
+              },
+              "replaces": {
+                "description": "Number of the card that this one replaces.",
+                "type": "number",
               },
             },
             "required": [
@@ -3147,7 +3210,7 @@ Only files under /workspace persist across sessions.",
           "name": "memory_save",
         },
         {
-          "description": "Search memory cards and past conversations.",
+          "description": "Search memory cards and past conversations. When cards disagree, the one saved last holds.",
           "input_schema": {
             "properties": {
               "query": {
@@ -4031,7 +4094,24 @@ Only files under /workspace persist across sessions.",
           "name": "list_subagent_models",
         },
         {
-          "description": "Save one lasting fact about the user or their projects as a memory card.",
+          "description": "Save one memory card. A memory card is one short text holding one piece of information about the user, for use in other conversations. It is separate from your working notes. Make a memory card, without being asked, of anything that will still be useful after the current work is over.
+
+Make a memory card of:
+- the user themselves: daily life, work, family, things they use, and so on
+- the user's usual preferences, and what they want from you, such as how to answer
+- appointments and plans under way, such as a move or a trip: what is settled, the conditions and wishes the user gave, and the reason if known
+
+Preferences: do not write a wish that came up within a plan or a task as a usual preference. Write a wish from a plan as a condition of that plan, such as "Planning a trip to an observatory; wants a place reachable by car." Write a usual preference only when the user spoke of it as usual.
+
+Give a card an expiry only when you know the day it ends.
+
+Do not make a memory card of:
+- conditions and ways of working that belong only to the current task, such as "limit the table to 10 rows", or "somewhere I can drive to" when observatories are simply the subject being looked up, not part of the user's own plan such as a trip
+- ideas that are not settled, whether the user's or your own suggestion
+- facts that can be looked up
+- information that could be used to impersonate or defraud the user if known, such as credentials, payment details, or national ID numbers
+
+When something on a card changes, find that card with memory_search, pass its number as replaces, and name the old state too, such as "The visit is on Sunday; it used to be Saturday."",
           "input_schema": {
             "properties": {
               "aliases": {
@@ -4039,16 +4119,20 @@ Only files under /workspace persist across sessions.",
                 "type": "string",
               },
               "body": {
-                "description": "The fact, in one sentence.",
+                "description": "The text of the card, in one sentence that makes sense on its own.",
                 "type": "string",
               },
               "expiresInDays": {
-                "description": "Days until the fact stops being valid.",
+                "description": "Days until the card ends.",
                 "type": "number",
               },
               "pinned": {
                 "description": "Always show this card at the start of a conversation.",
                 "type": "boolean",
+              },
+              "replaces": {
+                "description": "Number of the card that this one replaces.",
+                "type": "number",
               },
             },
             "required": [
@@ -4059,7 +4143,7 @@ Only files under /workspace persist across sessions.",
           "name": "memory_save",
         },
         {
-          "description": "Search memory cards and past conversations.",
+          "description": "Search memory cards and past conversations. When cards disagree, the one saved last holds.",
           "input_schema": {
             "properties": {
               "query": {

@@ -320,7 +320,7 @@ export async function startMockDeepSeek(port = 0, { estimateUsage = false } = {}
       if (finalMessage?.role === 'user' && messageText(finalMessage).startsWith('[compaction]')) {
         // The large-log fixture must stay one long session, so its compactions fail.
         if (messages.some(m => messageText(m).includes('large log fixture'))) return answer('not the requested JSON')
-        return answer(JSON.stringify({ toc: 'compact fixture contents', facts: ['decided: compact fixture fact'] }))
+        return answer(JSON.stringify({ toc: 'compact fixture contents', working_notes: ['decided: compact fixture fact'], memory_cards: [{ text: 'compact fixture memory', until: '2999-12-31' }] }))
       }
       if (finalMessage?.role === 'user' && messageText(finalMessage).startsWith('You are now acting as a compaction engine')) {
         sendEvents(response, [

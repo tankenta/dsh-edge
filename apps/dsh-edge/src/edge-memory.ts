@@ -9,6 +9,24 @@ export const name = 'edge-memory'
 export const inject = ['systemPrompt', 'tools', 'agents']
 export interface EdgeMemoryConfig { storage: DurableObjectStorage; roles: SubagentRoles }
 
+/** What becomes a memory card, for both places that write one: the memory_save tool and compaction. */
+export const MEMORY_CARD_RULE = `A memory card is one short text holding one piece of information about the user, for use in other conversations. It is separate from your working notes. Make a memory card, without being asked, of anything that will still be useful after the current work is over.
+
+Make a memory card of:
+- the user themselves: daily life, work, family, things they use, and so on
+- the user's usual preferences, and what they want from you, such as how to answer
+- appointments and plans under way, such as a move or a trip: what is settled, the conditions and wishes the user gave, and the reason if known
+
+Preferences: do not write a wish that came up within a plan or a task as a usual preference. Write a wish from a plan as a condition of that plan, such as "Planning a trip to an observatory; wants a place reachable by car." Write a usual preference only when the user spoke of it as usual.
+
+Give a card an expiry only when you know the day it ends.
+
+Do not make a memory card of:
+- conditions and ways of working that belong only to the current task, such as "limit the table to 10 rows", or "somewhere I can drive to" when observatories are simply the subject being looked up, not part of the user's own plan such as a trip
+- ideas that are not settled, whether the user's or your own suggestion
+- facts that can be looked up
+- information that could be used to impersonate or defraud the user if known, such as credentials, payment details, or national ID numbers`
+
 const SUMMARY_MAX_CHARS = 1_500
 const CARD_PAGE_SIZE = 50
 const CARD_SOURCE_MAX_CHARS = 300
@@ -32,7 +50,7 @@ export interface MemoryCard {
 
 /** Memory cards for the owner, newest first, expired ones included. */
 export function listMemoryCards({ sql }: DurableObjectStorage, before = Number.MAX_SAFE_INTEGER): { cards: MemoryCard[]; hasMore: boolean } {
-  const rows = sql.exec<CardRow>('SELECT * FROM memory_cards WHERE id < ? ORDER BY id DESC LIMIT ?', before, CARD_PAGE_SIZE + 1).toArray()
+  const rows = sql.exec<CardRow>('SELECT * FROM memory_cards WHERE id < ? AND working_note = 0 ORDER BY id DESC LIMIT ?', before, CARD_PAGE_SIZE + 1).toArray()
   const cards = rows.slice(0, CARD_PAGE_SIZE).map((row): MemoryCard => {
     const source = sql.exec<{ conversation: string; seq: number; body: string; at: number }>(
       "SELECT conversation, seq, body, at FROM memory_log WHERE session_id = ? AND seq <= ? AND role = 'user' ORDER BY seq DESC LIMIT 1", row.source_session, row.source_seq).toArray()[0]
@@ -115,6 +133,30 @@ export function deleteMemoryCard(storage: DurableObjectStorage, id: number): boo
   })
 }
 
+/**
+ * Compaction also keeps working notes: what one conversation needs in order to continue. They share the table with the
+ * memories but never reach the owner's list or memory_search. Before the column, compaction stored every fact as a
+ * memory; those rows carry the time of their table-of-contents entry, and become notes here.
+ */
+function addWorkingNotes(storage: DurableObjectStorage): void {
+  const { sql } = storage
+  if (sql.exec("SELECT 1 FROM pragma_table_info('memory_cards') WHERE name = 'working_note'").toArray().length > 0) return
+  storage.transactionSync(() => {
+    sql.exec('ALTER TABLE memory_cards ADD COLUMN working_note INTEGER NOT NULL DEFAULT 0')
+    if (sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'conversation_toc'").toArray().length === 0) return
+    sql.exec('UPDATE memory_cards SET working_note = 1 WHERE (source_session, recorded_at) IN (SELECT session_id, at FROM conversation_toc)')
+  })
+}
+
+/**
+ * End a memory card that a new one replaces, and keep it, expired, as the older version. Returns undefined, and
+ * changes nothing, when the number is not a current memory card: unknown, already expired, or a working note.
+ */
+export function retireMemoryCard({ sql }: DurableObjectStorage, id: number, now: number): { pinned: boolean } | undefined {
+  const row = sql.exec<{ pinned: number }>('UPDATE memory_cards SET expires_at = ? WHERE id = ? AND working_note = 0 AND (expires_at IS NULL OR expires_at > ?) RETURNING pinned', now, id, now).toArray()[0]
+  return row === undefined ? undefined : { pinned: row.pinned === 1 }
+}
+
 /** No subagent writes to memory; only an analysis subagent reads it. */
 function requireOwner(agent: Agent | undefined): Agent {
   if (agent === undefined || isSubagent(agent)) throw new Error('Memory is not available to a subagent.')
@@ -137,6 +179,7 @@ export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void 
   // Memory is shared by every conversation; the column only records where a row came from.
   addConversationColumn(storage, 'memory_log', 'session_id')
   addConversationColumn(storage, 'memory_cards', 'source_session')
+  addWorkingNotes(storage)
   sql.exec('CREATE INDEX IF NOT EXISTS memory_log_recent ON memory_log(conversation, at, seq)')
   const conversations = new EdgeConversations(storage)
   // unicode61 cannot match Japanese substrings; trigram can from three characters up.
@@ -173,12 +216,15 @@ export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void 
   // Layer 2: cards.
   ctx.tools.register(defineTool({
     name: 'memory_save',
-    description: 'Save one lasting fact about the user or their projects as a memory card.',
+    description: `Save one memory card. ${MEMORY_CARD_RULE}
+
+When something on a card changes, find that card with memory_search, pass its number as replaces, and name the old state too, such as "The visit is on Sunday; it used to be Saturday."`,
     parameters: {
-      body: { type: 'string', required: true, description: 'The fact, in one sentence.' },
+      body: { type: 'string', required: true, description: 'The text of the card, in one sentence that makes sense on its own.' },
       aliases: { type: 'string', description: 'Other names for the things mentioned, space separated.' },
       pinned: { type: 'boolean', description: 'Always show this card at the start of a conversation.' },
-      expiresInDays: { type: 'number', description: 'Days until the fact stops being valid.' },
+      expiresInDays: { type: 'number', description: 'Days until the card ends.' },
+      replaces: { type: 'number', description: 'Number of the card that this one replaces.' },
     },
     output: { schema: { type: 'object', additionalProperties: false, properties: { id: { type: 'number', required: true } } },
       render: (_args, value) => [{ type: 'text', text: `saved card ${String(value.id)}` }] },
@@ -186,8 +232,10 @@ export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void 
       const { session } = requireOwner(exec.agent)
       const now = Date.now()
       return storage.transactionSync(() => {
+        const replaced = args.replaces === undefined ? undefined : retireMemoryCard(storage, args.replaces, now)
+        if (args.replaces !== undefined && replaced === undefined) throw new Error(`Nothing was saved: card ${String(args.replaces)} is not a current memory card. Look it up with memory_search, or save without replaces.`)
         const { id } = sql.exec<{ id: number }>(`INSERT INTO memory_cards(body, aliases, pinned, conversation, source_session, source_seq, recorded_at, expires_at)
-          VALUES (?,?,?,?,?,?,?,?) RETURNING id`, args.body, args.aliases ?? '', args.pinned === true ? 1 : 0, conversations.linkOf(session.id).conversation, session.id, session.seq, now,
+          VALUES (?,?,?,?,?,?,?,?) RETURNING id`, args.body, args.aliases ?? '', (args.pinned ?? replaced?.pinned) === true ? 1 : 0, conversations.linkOf(session.id).conversation, session.id, session.seq, now,
           args.expiresInDays === undefined ? null : now + args.expiresInDays * 86_400_000).one()
         sql.exec('INSERT INTO memory_cards_fts(rowid, body, aliases) VALUES (?,?,?)', id, args.body, args.aliases ?? '')
         return { id }
@@ -196,7 +244,7 @@ export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void 
   }))
   ctx.tools.register(defineTool({
     name: 'memory_search',
-    description: 'Search memory cards and past conversations.',
+    description: 'Search memory cards and past conversations. When cards disagree, the one saved last holds.',
     parameters: { query: { type: 'string', required: true, description: 'Words to look for.' } },
     output: { schema: { type: 'object', additionalProperties: false, properties: { hits: { type: 'array', required: true, items: { type: 'string' } } } },
       render: (_args, value) => [{ type: 'text', text: value.hits.length === 0 ? 'no memory found' : value.hits.join('\n') }] },
@@ -204,7 +252,7 @@ export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void 
       requireReader(exec.agent)
       const query = args.query.trim()
       if (query === '') return { hits: [] }
-      const live = '(c.expires_at IS NULL OR c.expires_at > ?)'
+      const live = 'c.working_note = 0 AND (c.expires_at IS NULL OR c.expires_at > ?)'
       // Trigram needs three characters; LIKE is capped at 50 bytes in DO, so shorter words use instr.
       const cards = Array.from(query).length >= 3
         ? sql.exec<CardRow>(`SELECT c.* FROM memory_cards_fts f JOIN memory_cards c ON c.id = f.rowid WHERE memory_cards_fts MATCH ? AND ${live} ORDER BY f.rank LIMIT 10`,
@@ -212,7 +260,7 @@ export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void 
         : sql.exec<CardRow>(`SELECT c.* FROM memory_cards c WHERE instr(c.body || ' ' || c.aliases, ?) > 0 AND ${live} LIMIT 10`, query, Date.now()).toArray()
       const raw = sql.exec<{ conversation: string; session_id: string; seq: number; body: string }>('SELECT conversation, session_id, seq, body FROM memory_log WHERE instr(body, ?) > 0 ORDER BY at DESC LIMIT 5', query).toArray()
       return { hits: [
-        ...cards.map(card => `[card ${String(card.id)}] ${card.body} (source: ${card.source_session}#${String(card.source_seq)}, conversation ${card.conversation})`),
+        ...cards.map(card => `[card ${String(card.id)}] ${card.body} (source: ${card.source_session}#${String(card.source_seq)}, conversation ${card.conversation}, saved ${new Date(card.recorded_at).toISOString().slice(0, 10)})`),
         ...raw.map(row => `[original ${row.session_id}#${String(row.seq)}] (conversation ${row.conversation}) ${row.body.slice(0, 300)}`),
       ] }
     },

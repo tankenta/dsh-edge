@@ -3118,7 +3118,7 @@ try {
   assert.equal((await request('/api/messages?words=compact')).status, 400)
   // The compaction above saved a card, which the owner can read and delete.
   const memories = await (await request('/api/memory-cards')).json()
-  assert.deepEqual([memories.cards[0]?.body, memories.hasMore], ['decided: compact fixture fact', false], JSON.stringify(memories))
+  assert.deepEqual([memories.cards[0]?.body, memories.hasMore], ['compact fixture memory', false], JSON.stringify(memories))
   const forget = async id => await (await request(`/api/memory-cards?id=${id}`, { method: 'DELETE' })).json()
   assert.deepEqual([await forget(memories.cards[0].id), await forget(memories.cards[0].id)], [{ deleted: true }, { deleted: false }])
   assert.equal((await request('/api/memory-cards?id=x', { method: 'DELETE' })).status, 400)

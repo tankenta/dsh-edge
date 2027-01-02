@@ -79,6 +79,38 @@ describe('Edge memory', () => {
     expect(second.cursor).toBeUndefined()
   })
 
+  it('turns the facts compaction stored as memories into working notes once, and hides them', async () => {
+    const host = pluginHost()
+    const { sql } = host.storage
+    sql.exec('CREATE TABLE conversation_toc (id INTEGER PRIMARY KEY, conversation TEXT NOT NULL, session_id TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL)')
+    sql.exec("INSERT INTO conversation_toc(conversation, session_id, at, body) VALUES ('main', 'main', 10, 'contents')")
+    sql.exec(`CREATE TABLE memory_cards (id INTEGER PRIMARY KEY, body TEXT NOT NULL, aliases TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0,
+      source_session TEXT NOT NULL, source_seq INTEGER NOT NULL, recorded_at INTEGER NOT NULL, expires_at INTEGER, conversation TEXT NOT NULL DEFAULT '')`)
+    sql.exec("INSERT INTO memory_cards(body, source_session, source_seq, recorded_at, conversation) VALUES ('Table of ten rows', 'main', 1, 10, 'main'), ('Likes ten-pin bowling', 'main', 1, 11, 'main'), ('Ten pens', 'other', 1, 10, 'other')")
+    const start = (): void => { EdgeMemory.apply(host.ctx, { storage: host.storage as never, roles: new SubagentRoles(host.storage as never) }) }
+    start()
+    const shown = () => EdgeMemory.listMemoryCards(host.storage as never).cards.map(card => card.body)
+    expect(shown()).toEqual(['Ten pens', 'Likes ten-pin bowling'])
+    expect(await host.call('memory_search', { query: 'en' }, main)).toMatchObject({ hits: [expect.stringContaining('bowling'), expect.stringContaining('pens')] })
+    sql.exec('UPDATE memory_cards SET working_note = 0')
+    start()
+    expect(shown()).toHaveLength(3)
+  })
+
+  it('replaces a current card, keeps the old one expired, and saves nothing for a wrong number', async () => {
+    const { host } = open()
+    const saved = (body: string, more = {}) => host.call('memory_save', { body, ...more }, main)
+    await saved('The visit is on Saturday.', { pinned: true })
+    await saved('The visit is on Sunday; it used to be Saturday.', { replaces: 1 })
+    expect(await host.call('memory_search', { query: 'The visit' }, main)).toMatchObject({ hits: [expect.stringContaining('[card 2]')] })
+    expect(host.contextText(main)).toBe('What you remember about the user:\n- The visit is on Sunday; it used to be Saturday.\n')
+    await saved('Over.', { expiresInDays: -1 })
+    host.storage.sql.exec("INSERT INTO memory_cards(body, source_session, source_seq, recorded_at, working_note) VALUES ('Ten rows.', 'main', 1, 1, 1)")
+    for (const replaces of [1, 3, 4, 99]) await expect(saved('Lost?', { replaces })).rejects.toThrow('Nothing was saved')
+    const { cards } = EdgeMemory.listMemoryCards(host.storage as never)
+    expect(cards.map(card => [card.id, card.expiresAt !== null && card.expiresAt <= Date.now()])).toEqual([[3, true], [2, false], [1, true]])
+  })
+
   it('lists cards with the message they came from, and forgets a deleted card everywhere', async () => {
     const { host } = open()
     const storage = host.storage as never

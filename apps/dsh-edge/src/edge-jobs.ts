@@ -5,7 +5,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { MessageId, createUserMessage, freezeMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
-import type { SubagentActivation, SubagentActivationSpec } from '@deepseek-ai/dsh-subagent'
+import { foldSubagentDescriptor, type SubagentActivation, type SubagentActivationSpec } from '@deepseek-ai/dsh-subagent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { EdgeConversations } from './edge-conversation.ts'
 import { isSubagent } from './edge-subagent-roles.ts'
@@ -14,14 +14,24 @@ import { insertMainInput } from './main-session-queue.ts'
 /** Restarts after which an unfinished subagent is given up and reported. */
 export const JOB_MAX_ATTEMPTS = 3
 const RESULT_MAX_CHARS = 20_000
+const DETAIL_MAX_CHARS = 200
+const STOPPED_BY_USER = '(The user stopped it before it finished.)'
 
-type JobRow = { child: string; conversation: string; parent: string; state: string; attempts: number; run: number; result: string } & Record<string, SqlStorageValue>
+type JobRow = { child: string; conversation: string; parent: string; state: string; attempts: number; run: number; result: string; title: string; started: number } & Record<string, SqlStorageValue>
+/** What a running job is doing: its latest tool call, and the query, page, or file that call names. */
+export interface JobActivity { readonly tool: string; readonly detail?: string; readonly at: number }
+/** A running job as the owner's client lists it. */
+/** `parent` is the Session that started the job; with `id` it addresses the job's own history. */
+export interface JobSummary { readonly id: string; readonly conversation: string; readonly parent: string; readonly title: string; readonly startedAt: number; readonly activity?: JobActivity }
 type ApprovalRow = { id: number; conversation: string; tool: string; args: string; state: string; result: string } & Record<string, SqlStorageValue>
 
 export function initializeJobs(storage: DurableObjectStorage): void {
   // running -> done -> (seen ->) delivered; "seen" is a notice DSH delivered itself but whose turn has not ended.
   storage.sql.exec(`CREATE TABLE IF NOT EXISTS subagent_jobs (child TEXT PRIMARY KEY, conversation TEXT NOT NULL, parent TEXT NOT NULL,
     state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, run INTEGER NOT NULL DEFAULT 0, result TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL)`)
+  const columns = new Set(storage.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('subagent_jobs')").toArray().map(row => row.name))
+  if (!columns.has('title')) storage.sql.exec("ALTER TABLE subagent_jobs ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+  if (!columns.has('started')) storage.sql.exec('ALTER TABLE subagent_jobs ADD COLUMN started INTEGER NOT NULL DEFAULT 0')
   storage.sql.exec('CREATE INDEX IF NOT EXISTS subagent_jobs_state ON subagent_jobs(state)')
   // waiting -> approved -> executing -> done; or waiting -> rejected.
   storage.sql.exec(`CREATE TABLE IF NOT EXISTS approval_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL,
@@ -41,20 +51,55 @@ export function acknowledgeJobs(storage: DurableObjectStorage, sessionId: string
 }
 
 export class EdgeJobs {
+  /** The latest tool call of each running job. Kept in memory only: it is for display, and a resumed job soon makes another. */
+  private readonly activities = new Map<string, JobActivity>()
+  /** Stops a job this process runs; false when it does not run it. The plugin sets it. */
+  interrupt: (child: string, parent: string) => boolean = () => false
+
   constructor(private readonly storage: DurableObjectStorage, private readonly conversations: EdgeConversations) { initializeJobs(storage) }
 
   private rows(where: string, ...values: SqlStorageValue[]): JobRow[] {
     return this.storage.sql.exec<JobRow>(`SELECT * FROM subagent_jobs WHERE ${where}`, ...values).toArray()
   }
 
-  started(child: string, parent: string): void {
-    this.storage.sql.exec(`INSERT INTO subagent_jobs(child, conversation, parent, state, updated) VALUES (?,?,?,'running',?)
-      ON CONFLICT(child) DO UPDATE SET attempts = CASE WHEN state = 'running' THEN attempts ELSE 0 END, state = 'running', run = run + 1, result = '', updated = excluded.updated`,
-    child, this.conversations.linkOf(parent).conversation, parent, Date.now())
+  /** A job resumed after a restart keeps its start time; one given new work starts again. */
+  started(child: string, parent: string, title = ''): void {
+    const now = Date.now()
+    this.storage.sql.exec(`INSERT INTO subagent_jobs(child, conversation, parent, state, updated, title, started) VALUES (?,?,?,'running',?,?,?)
+      ON CONFLICT(child) DO UPDATE SET started = CASE WHEN state = 'running' THEN started ELSE excluded.started END, title = excluded.title, attempts = CASE WHEN state = 'running' THEN attempts ELSE 0 END, state = 'running', run = run + 1, result = '', updated = excluded.updated`,
+    child, this.conversations.linkOf(parent).conversation, parent, now, title, now)
+  }
+
+  /** Note a tool call; `args` is the call's JSON as the model wrote it. */
+  called(child: string, tool: string, args: string): void {
+    const detail = callDetail(args)
+    this.activities.set(child, { tool, at: Date.now(), ...detail === undefined ? {} : { detail } })
+  }
+
+  /** Every running job, oldest first. */
+  running(): JobSummary[] {
+    return this.rows("state = 'running' ORDER BY started, child").map(({ child, conversation, parent, title, started }) => {
+      const activity = this.activities.get(child)
+      return { id: child, conversation, parent, title, startedAt: started, ...activity === undefined ? {} : { activity } }
+    })
+  }
+
+  /**
+   * Stop a job for the user. Its conversation is told through the usual result, so the agent does not wait for it.
+   * @returns false when no such job is running.
+   */
+  stop(child: string): boolean {
+    const row = this.rows("child = ? AND state = 'running'", child)[0]
+    if (row === undefined) return false
+    // If the host stops before the job has ended, recovery reports it instead of resuming it.
+    this.storage.sql.exec('UPDATE subagent_jobs SET attempts = ? WHERE child = ?', JOB_MAX_ATTEMPTS, child)
+    if (!this.interrupt(child, row.parent)) this.finished(child, STOPPED_BY_USER, false)
+    return true
   }
 
   /** `parentLive`: DSH already handed the notice to the open parent; the table only watches that it lands. */
   finished(child: string, result: string, parentLive: boolean): void {
+    this.activities.delete(child)
     this.storage.sql.exec("UPDATE subagent_jobs SET state = CASE WHEN state = 'seen' THEN 'seen' ELSE 'done' END, result = ?, updated = ? WHERE child = ? AND state IN ('running', 'seen')",
       result.slice(0, RESULT_MAX_CHARS), Date.now(), child)
     if (!parentLive) this.deliver(child)
@@ -98,6 +143,16 @@ export class EdgeJobs {
   }
 }
 
+/** The argument that tells a person what a call is about. */
+function callDetail(args: string): string | undefined {
+  let parsed: unknown
+  try { parsed = JSON.parse(args) } catch { return undefined }
+  if (typeof parsed !== 'object' || parsed === null) return undefined
+  const values = parsed as Record<string, unknown>
+  const value = ['query', 'url', 'path', 'file_path', 'pattern'].map(key => values[key]).find(entry => typeof entry === 'string' && entry !== '') as string | undefined
+  return value?.slice(0, DETAIL_MAX_CHARS)
+}
+
 function notice(id: string, text: string) {
   return freezeMessage({ ...createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'background-job' } }), id: MessageId(id) })
 }
@@ -136,12 +191,23 @@ export function apply(ctx: Context, { storage, jobs, wake, approvalTools = [] }:
   subagents.startActivation = noteAwaited as typeof subagents.startActivation
 
   const parentOf = new Map<SessionId, string>()
+  const stopping = new Set<string>()
+  jobs.interrupt = (child, parent) => {
+    if (ctx.agents.get(child as SessionId) === undefined) return false
+    stopping.add(child)
+    subagents.interrupt(SessionId(child), { kind: 'user', parentSessionId: SessionId(parent) })
+    return true
+  }
+  ctx.on('session/event', (session, event) => {
+    if (event.type === 'tool/call' && parentOf.has(session.id)) jobs.called(session.id, event.data.name, event.data.arguments)
+  })
   ctx.on('subagent/start', (info) => {
     if (awaited.has(info.id)) return
-    const parent = ctx.agents.get(info.id)?.session.header.parentSession
-    if (parent === undefined) return
+    const session = ctx.agents.get(info.id)?.session
+    const parent = session?.header.parentSession
+    if (session === undefined || parent === undefined) return
     parentOf.set(info.id, parent)
-    jobs.started(info.id, parent)
+    jobs.started(info.id, parent, foldSubagentDescriptor(session.snapshotEvents())?.label)
     wake()
   })
   ctx.on('subagent/end', (info) => {
@@ -150,7 +216,8 @@ export function apply(ctx: Context, { storage, jobs, wake, approvalTools = [] }:
     if (parent === undefined) return
     parentOf.delete(info.id)
     const text = (info.lastAssistantMessage ?? []).flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
-    jobs.finished(info.id, text === '' ? `(no closing message; stop reason: ${info.stopReason})` : text, ctx.agents.get(parent as SessionId) !== undefined)
+    const stopped = stopping.delete(info.id)
+    jobs.finished(info.id, stopped ? `${STOPPED_BY_USER}\n${text}`.trimEnd() : text === '' ? `(no closing message; stop reason: ${info.stopReason})` : text, ctx.agents.get(parent as SessionId) !== undefined)
     wake()
   })
   if (approvalTools.length > 0) registerApprovalTools(ctx, storage, jobs, approvalTools)

@@ -57,6 +57,72 @@ describe('subagent jobs', () => {
   })
 })
 
+describe('the job list', () => {
+  const aTime: unknown = expect.any(Number)
+  const descriptor = { type: 'subagent/descriptor', data: { version: 3, mode: 'continuable', provider: 'spawn', label: 'Compare washers' } }
+  const run = (host: ReturnType<typeof open>['host'], parent = 'a') => {
+    host.services.agents.set('child', agent('child', parent, [descriptor]))
+    host.emit('subagent/start', { id: 'child' })
+  }
+  const call = (args: string) => ({ type: 'tool/call', data: { name: 'web_search', arguments: args } })
+
+  it('names each running job with its latest tool call', () => {
+    const { host, jobs } = open()
+    run(host)
+    expect(jobs.running()).toEqual([{ id: 'child', conversation: 'a', parent: 'a', title: 'Compare washers', startedAt: aTime }])
+    host.emit('session/event', { id: 'child' }, call('{"query":"quiet washers"}'))
+    host.emit('session/event', { id: 'a' }, call('{"query":"not a job"}'))
+    expect(jobs.running()[0]!.activity).toEqual({ tool: 'web_search', detail: 'quiet washers', at: aTime })
+    host.emit('session/event', { id: 'child' }, call('not JSON'))
+    expect(jobs.running()[0]!.activity).toEqual({ tool: 'web_search', at: aTime })
+    host.emit('subagent/end', end('child', 'x'))
+    expect(jobs.running()).toEqual([])
+  })
+
+  it('keeps the start time of a job resumed after a restart', () => {
+    const { host, jobs } = open()
+    run(host)
+    host.storage.sql.exec('UPDATE subagent_jobs SET started = 5')
+    run(host)
+    expect(jobs.running()).toMatchObject([{ startedAt: 5 }])
+    host.emit('subagent/end', end('child', 'x'))
+    run(host)
+    expect(jobs.running()[0]!.startedAt).toBeGreaterThan(5)
+  })
+
+  it('adds the new columns to a table from an earlier release', () => {
+    const { host, conversations } = open()
+    host.storage.sql.exec('DROP TABLE subagent_jobs')
+    host.storage.sql.exec(`CREATE TABLE subagent_jobs (child TEXT PRIMARY KEY, conversation TEXT NOT NULL, parent TEXT NOT NULL,
+      state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, run INTEGER NOT NULL DEFAULT 0, result TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL)`)
+    host.storage.sql.exec("INSERT INTO subagent_jobs(child, conversation, parent, state, updated) VALUES ('old', 'a', 'a', 'running', 1)")
+    expect(new EdgeJobsPlugin.EdgeJobs(host.storage as never, conversations).running()).toEqual([{ id: 'old', conversation: 'a', parent: 'a', title: '', startedAt: 0 }])
+  })
+
+  it('interrupts a live job for the user and says so in its result', () => {
+    const { host, jobs, inputs } = open()
+    const interrupt = vi.fn()
+    host.services.subagents.interrupt = interrupt
+    run(host)
+    expect(jobs.stop('child')).toBe(true)
+    expect(interrupt).toHaveBeenCalledWith('child', { kind: 'user', parentSessionId: 'a' })
+    // Until it ends, a restart must not resume it.
+    expect(jobs.unfinished()).toMatchObject([{ state: 'running', attempts: EdgeJobsPlugin.JOB_MAX_ATTEMPTS }])
+    host.emit('subagent/end', { ...end('child', 'half an answer'), stopReason: 'aborted' })
+    expect(inputs('a')).toEqual([expect.stringMatching(/The user stopped it before it finished.*\nhalf an answer$/u)])
+    expect(jobs.stop('child')).toBe(false)
+  })
+
+  it('ends a job that a restart has not resumed yet', () => {
+    const { host, jobs, inputs } = open()
+    run(host)
+    host.services.agents.delete('child')
+    expect(jobs.stop('child')).toBe(true)
+    expect(inputs('a')).toEqual([expect.stringContaining('The user stopped it')])
+    expect(jobs.unfinished()).toEqual([])
+  })
+})
+
 describe('approval requests', () => {
   const publish = (perform: EdgeJobsPlugin.ApprovalTool['perform']) => open([{ name: 'publish', description: 'Publish a text.', parameters: { body: { type: 'string', required: true, description: 'Text.' } }, perform }])
 

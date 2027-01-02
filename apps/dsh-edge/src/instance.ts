@@ -584,6 +584,14 @@ export class DshEdgeInstance extends DshEdgeWorkspace {
         this.jobsChanged()
         return jsonResponse({ accepted })
       }
+      if (url.pathname === '/api/jobs') {
+        if (request.method === 'GET') return jsonResponse({ jobs: this.sessions.jobs!.running() })
+        const body = await request.json().catch(() => ({})) as { stop?: unknown } | null
+        if (!Array.isArray(body?.stop) || !body.stop.every(id => typeof id === 'string')) return jsonResponse({ error: 'stop must list job ids' }, 400)
+        const stopped = (body.stop as string[]).filter(id => this.sessions.jobs!.stop(id))
+        this.jobsChanged()
+        return jsonResponse({ stopped })
+      }
       if (url.pathname === '/api/tool-settings') {
         if (request.method === 'GET') return jsonResponse(await this.sessions.getToolSettings())
         if (request.method === 'PUT') {

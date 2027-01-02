@@ -544,7 +544,7 @@ Preferences: do not write a wish that came up within a plan or a task as a usual
 Give a card an expiry only when you know the day it ends.
 
 Do not make a memory card of:
-- conditions and ways of working that belong only to the current task, such as "limit the table to 10 rows", or "somewhere I can drive to" while looking up observatories
+- conditions and ways of working that belong only to the current task, such as "limit the table to 10 rows", or "somewhere I can drive to" when observatories are simply the subject being looked up, not part of the user's own plan such as a trip
 - ideas that are not settled, whether the user's or your own suggestion
 - facts that can be looked up
 - information that could be used to impersonate or defraud the user if known, such as credentials, payment details, or national ID numbers
@@ -1937,7 +1937,7 @@ Preferences: do not write a wish that came up within a plan or a task as a usual
 Give a card an expiry only when you know the day it ends.
 
 Do not make a memory card of:
-- conditions and ways of working that belong only to the current task, such as "limit the table to 10 rows", or "somewhere I can drive to" while looking up observatories
+- conditions and ways of working that belong only to the current task, such as "limit the table to 10 rows", or "somewhere I can drive to" when observatories are simply the subject being looked up, not part of the user's own plan such as a trip
 - ideas that are not settled, whether the user's or your own suggestion
 - facts that can be looked up
 - information that could be used to impersonate or defraud the user if known, such as credentials, payment details, or national ID numbers
@@ -3173,7 +3173,7 @@ Preferences: do not write a wish that came up within a plan or a task as a usual
 Give a card an expiry only when you know the day it ends.
 
 Do not make a memory card of:
-- conditions and ways of working that belong only to the current task, such as "limit the table to 10 rows", or "somewhere I can drive to" while looking up observatories
+- conditions and ways of working that belong only to the current task, such as "limit the table to 10 rows", or "somewhere I can drive to" when observatories are simply the subject being looked up, not part of the user's own plan such as a trip
 - ideas that are not settled, whether the user's or your own suggestion
 - facts that can be looked up
 - information that could be used to impersonate or defraud the user if known, such as credentials, payment details, or national ID numbers
@@ -4106,7 +4106,7 @@ Preferences: do not write a wish that came up within a plan or a task as a usual
 Give a card an expiry only when you know the day it ends.
 
 Do not make a memory card of:
-- conditions and ways of working that belong only to the current task, such as "limit the table to 10 rows", or "somewhere I can drive to" while looking up observatories
+- conditions and ways of working that belong only to the current task, such as "limit the table to 10 rows", or "somewhere I can drive to" when observatories are simply the subject being looked up, not part of the user's own plan such as a trip
 - ideas that are not settled, whether the user's or your own suggestion
 - facts that can be looked up
 - information that could be used to impersonate or defraud the user if known, such as credentials, payment details, or national ID numbers

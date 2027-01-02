@@ -9,14 +9,23 @@ export const name = 'edge-memory'
 export const inject = ['systemPrompt', 'tools', 'agents']
 export interface EdgeMemoryConfig { storage: DurableObjectStorage; roles: SubagentRoles }
 
-/** What belongs in memory, for both places that save a card: the memory_save tool and compaction. */
-export const MEMORY_RULE = 'A memory is about the user and will still help in another conversation once this topic is over. Look for memories yourself: the user rarely asks for one, often mentions them in passing, and need not be asked for permission. '
-  + 'Memories: facts about the user (preferences, devices, daily life, family), how the user wants you to work (a correction or complaint about your way of working counts), what the user decided to do, and the user\'s plans and appointments. '
-  + 'Not memories: how the current task or its answer is put together, task progress, facts that can be looked up again, options still being considered, and your own suggestions that the user has not accepted. '
-  + 'Judge the content, not the wording: "let\'s make it ten rows" is about the answer, while "let\'s go on Saturday" is a plan. '
-  + 'Every memory needs the user\'s own words behind it: do not guess traits from the topic, and do not turn a request for this one answer into a lasting preference. '
-  + 'If it is unclear whether something is a memory, it is not. What the user asks you to remember always is. '
-  + 'Never save passwords, verification codes, or card or account numbers, even when asked.'
+/** What becomes a memory card, for both places that write one: the memory_save tool and compaction. */
+export const MEMORY_CARD_RULE = `A memory card is one short text holding one piece of information about the user, for use in other conversations. It is separate from your working notes. Make a memory card, without being asked, of anything that will still be useful after the current work is over.
+
+Make a memory card of:
+- the user themselves: daily life, work, family, things they use, and so on
+- the user's usual preferences, and what they want from you, such as how to answer
+- appointments and plans under way, such as a move or a trip: what is settled, the conditions and wishes the user gave, and the reason if known
+
+Preferences: do not write a wish that came up within a plan or a task as a usual preference. Write a wish from a plan as a condition of that plan, such as "Planning a trip to an observatory; wants a place reachable by car." Write a usual preference only when the user spoke of it as usual.
+
+Give a card an expiry only when you know the day it ends.
+
+Do not make a memory card of:
+- conditions and ways of working that belong only to the current task, such as limiting a table to 10 rows, or a wish given while only looking something up, with no plan behind it
+- ideas that are not settled, whether the user's or your own suggestion
+- facts that can be looked up
+- information that could be used to impersonate or defraud the user if known, such as credentials, payment details, or national ID numbers`
 
 const SUMMARY_MAX_CHARS = 1_500
 const CARD_PAGE_SIZE = 50
@@ -207,12 +216,14 @@ export function apply(ctx: Context, { storage, roles }: EdgeMemoryConfig): void 
   // Layer 2: cards.
   ctx.tools.register(defineTool({
     name: 'memory_save',
-    description: `Save one memory card, as soon as you notice a memory in what the user says. ${MEMORY_RULE} When something you remember changes, find its card with memory_search, pass its number as replaces, and name the old state too, such as "The visit is on Sunday; it used to be Saturday."`,
+    description: `Save one memory card. ${MEMORY_CARD_RULE}
+
+When something on a card changes, find that card with memory_search, pass its number as replaces, and name the old state too, such as "The visit is on Sunday; it used to be Saturday."`,
     parameters: {
-      body: { type: 'string', required: true, description: 'The fact, in one sentence that makes sense on its own.' },
+      body: { type: 'string', required: true, description: 'The text of the card, in one sentence that makes sense on its own.' },
       aliases: { type: 'string', description: 'Other names for the things mentioned, space separated.' },
       pinned: { type: 'boolean', description: 'Always show this card at the start of a conversation.' },
-      expiresInDays: { type: 'number', description: 'Days until the fact stops being valid.' },
+      expiresInDays: { type: 'number', description: 'Days until the card ends.' },
       replaces: { type: 'number', description: 'Number of the card that this one replaces.' },
     },
     output: { schema: { type: 'object', additionalProperties: false, properties: { id: { type: 'number', required: true } } },

@@ -22,7 +22,7 @@ Preferences: do not write a wish that came up within a plan or a task as a usual
 Give a card an expiry only when you know the day it ends.
 
 Do not make a memory card of:
-- conditions and ways of working that belong only to the current task, such as limiting a table to 10 rows, or a wish given while only looking something up, with no plan behind it
+- conditions and ways of working that belong only to the current task, such as "limit the table to 10 rows", or "somewhere I can drive to" while looking up observatories
 - ideas that are not settled, whether the user's or your own suggestion
 - facts that can be looked up
 - information that could be used to impersonate or defraud the user if known, such as credentials, payment details, or national ID numbers`

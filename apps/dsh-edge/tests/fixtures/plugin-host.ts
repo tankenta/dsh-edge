@@ -34,8 +34,8 @@ export function pluginHost() {
 }
 
 /** An agent as the Edge plugins see one: its session's identity and lineage. */
-export function agent(id: string, parent?: string) {
-  return { id, session: { id, seq: 1, header: parent === undefined ? {} : { origin: 'subagent', parentSession: parent } } }
+export function agent(id: string, parent?: string, events: readonly object[] = []) {
+  return { id, session: { id, seq: 1, header: parent === undefined ? {} : { origin: 'subagent', parentSession: parent }, snapshotEvents: () => events } }
 }
 
 export const userMessage = (text: string, seq: number, kind = 'user') => ({ type: 'user/message', seq, time: seq, data: { source: { kind }, content: [{ type: 'text', text }] } })

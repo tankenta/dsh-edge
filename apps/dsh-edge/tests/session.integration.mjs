@@ -3107,6 +3107,7 @@ try {
   } })
   assert.equal(prompted.body.result?.ok, true, JSON.stringify(prompted.body))
   assert.equal(await until('the panel-prompted child write', () => workspaceFile(childFile(childId, 'four'))), 'four')
+  const jobs = async () => (await (await request('/api/jobs')).json()).jobs
   // interrupt_agent stops a running child's turn and keeps the child.
   const slowed = resultOf(await turn(bgParent, `slow-message subagent ${childId}`), 'call_bg_slow')
   assert.equal(slowed?.data.message.isError, false, toolResultText(slowed))
@@ -3119,8 +3120,17 @@ try {
   assert.equal(interrupted?.data.message.isError, false, toolResultText(interrupted))
   const interruptedEnd = await until('the interrupted child turn end', async () => (await sessionEvents(childId)).filter(event => event.type === 'turn/end')[3])
   assert.notEqual(interruptedEnd.data.reason.kind, 'completed', JSON.stringify(interruptedEnd.data.reason))
+  await until('the interrupted job to end', async () => (await jobs()).length === 0)
+  // The owner's client lists the running job and stops it.
+  resultOf(await turn(bgParent, `slow-message subagent ${childId}`), 'call_bg_slow')
+  const job = await until('the listed job', async () => (await jobs())[0])
+  assert.deepEqual([job.id, job.conversation, job.title], [childId, bgParent, 'Background fixture'])
+  const stop = ids => request('/api/jobs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ stop: ids }) })
+  assert.equal((await stop('x')).status, 400)
+  assert.deepEqual(await (await stop([childId, 'unknown'])).json(), { stopped: [childId] })
+  await until('the stopped job to end', async () => (await jobs()).length === 0)
   mock.releaseSlowResponses()
-  for (const path of ['bg-parent-wake-1', 'bg-parent-wake-2', 'bg-parent-wake-3', 'bg-parent-wake-4', 'bg-parent-wake-5']) {
+  for (const path of ['bg-parent-wake-1', 'bg-parent-wake-2', 'bg-parent-wake-3', 'bg-parent-wake-4', 'bg-parent-wake-5', 'bg-parent-wake-6', 'bg-parent-wake-7']) {
     await request(`/api/workspace/file?path=/workspace/${path}.txt`, { method: 'DELETE' })
   }
   for (const [id, tag] of [[childId, 'one'], [childId, 'two'], [childId, 'four'], [analysisId, 'three']]) {

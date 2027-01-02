@@ -38,7 +38,8 @@ export const EDGE_DELEGATION_GUIDANCE = 'Start independent delegations with `sub
   + 'poll. Continue only with a different task the user asked for. If a result arrives while you still need others, end your '
   + 'turn again and give the full answer once they are in. Ask for results in the message itself, not in a file: a subagent '
   + 'writes only in its own folder, `/workspace/subagents/<its id>`, so look there for any file it mentions. If a result is '
-  + 'missing or cut short, ask that subagent again with `send_message` and end your turn.'
+  + 'missing or cut short, ask that subagent again with `send_message` and end your turn. But a subagent that was stopped '
+  + 'before it finished, when you did not interrupt it, was stopped by the user: do not start that work again unless they ask.'
 
 /** The persona prefix for a deployment whose bash layer runs on `shell`. With a personality, that text names the agent instead. */
 export function edgeSystemPrompt(shell: EdgeRuntimeProviderDescriptor['shell'], hasPersonality = false): string {
